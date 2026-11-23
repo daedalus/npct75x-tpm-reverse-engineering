@@ -15,13 +15,17 @@ Records carry a `u16` length at `+0x10` and raw bytes at `+0x12` (max 0x40).
 
 Output paths, in order:
 1. UEFI variable `TpmDump` under `6d9a4c31-7b2e-4f18-a053-d12f8c441970`
-2. QR code of the full log, emitted as a 1-bit PBM over COM1 (0x3F8) and then
-   drawn into the GOP framebuffer if available. Decode the PBM with zbarimg:
-   extract the text between `PBM_BEGIN`/`PBM_END` and render it at 8x scale.
+2. QR code of the full log, drawn on the **visible screen** (GOP if available,
+   otherwise the VGA linear framebuffer located through PCI BAR0), and also
+   emitted as a 1-bit PBM over COM1 (0x3F8) as a backup. Decode the PBM with
+   zbarimg by extracting the text between `PBM_BEGIN`/`PBM_END` and rendering
+   it at 8x scale.
 3. `\TPMDUMP.TXT` on the ESP
 
-The serial PBM is emitted **before** the GOP attempt: in QEMU the failed GOP
-lookup leaves `loglen` zeroed, so a later fallback would encode an empty log.
+The serial PBM is emitted **before** the screen attempt: in QEMU the failed
+GOP lookup leaves `loglen` zeroed, so a later fallback would encode an empty
+log. The image is held with a TSC busy-loop: `gBS->Stall()` returns immediately
+under OVMF and `gRT->GetTime()` faults with `#GP`.
 
 ConOut was removed: `OutputString` faults under QEMU/OVMF. `LocateProtocol()`
 also faults for both SimpleFileSystem and GOP there, so every protocol lookup
@@ -31,11 +35,11 @@ The QR encoder is Project Nayuki's MIT-licensed `qrcodegen.c`, plus small libc
 shims (`qr_shim.c`) — without them, unresolved `abs`/`strlen` calls jump to a
 stub at `0xB0000` and fault with `#UD`.
 
-QEMU validation: the **production** `tpmdump.efi` was booted in OVMF with a
-serial log captured; the emitted PBM was rendered and `zbarimg` decoded it back
-to the exact runtime log (`TPMDUMP v2 ... DONE`). GOP drawing could not be
-validated: this OVMF exposes no GOP handle via the console handle or
-`LocateHandleBuffer`.
+QEMU validation: the **production** `tpmdump.efi` was booted in OVMF, a
+`screendump` was taken from QEMU's monitor, and `zbarimg` decoded the QR drawn
+on the screen back to the exact runtime log (`TPMDUMP v2 ... DONE`). No
+exception was raised. This OVMF exposes no GOP handle, so the PCI-BAR0 VGA
+framebuffer path is what produced the on-screen image.
 
 Build: `./build.sh` (gnu-efi, gcc, `ld -shared -Bsymbolic`, `objcopy`).
 
