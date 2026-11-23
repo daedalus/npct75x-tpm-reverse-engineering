@@ -1746,6 +1746,51 @@ authorize PLATFORM: `authPolicy` is empty (§9.11). It does mean that the
 `0x9A2 BAD_AUTH` from FUM setup is a plain password check against this
 stored string. No live command was sent to test it.
 
+### 9.22 Ghidra re-pass with `section1.pe` — protocol chain resolved (offline)
+
+A fresh decompilation pass with `section1.pe` loaded in Ghidra settled several
+previously inferred details. All of this is static analysis; **no live TPM,
+FUM, policy or vendor command was sent**.
+
+* `TpmFmpUefiDrv_init` assigns `DAT_0000a138 = *(SystemTable + 0x58)` and
+  `DAT_0000a128 = *(SystemTable + 0x60)`, confirming the earlier inference
+  that these are `gRT` and `gBS` respectively. The offsets used throughout
+  the driver are now unambiguous: `gBS+0x138` `LocateHandleBuffer`,
+  `gBS+0x140` `LocateProtocol`, `gBS+0x98` `HandleProtocol`, `gBS+0x48`
+  `FreePool`, `gBS+0x160/0x168` `CopyMem`/`SetMem`, `gRT+0x48`
+  `GetVariable`, `gRT+0x58` `SetVariable`.
+* The `f5b640aa…` plaintext is **not** a UEFI variable. Both
+  `ReadUefiVariableByGuid` and the fallback branch of
+  `Tpm20ResetEmptyPlatformAuth` do
+  `gBS->LocateHandleBuffer(ByProtocol, 0314dde5-22d6-4ec2-8488-c71b17f5e802, …)`
+  → `gBS->HandleProtocol` → `iface->fn0(iface, targetGuid, &rec, &size)`.
+  Records returned by `fn0` carry a `u16` length at `+0x10` and raw bytes at
+  `+0x12`, capped at `0x40`; the auth string is copied verbatim into the
+  TPM2B passed to `Tpm2HierarchyChangeAuth_SetAuthBlob`. `fn8` of the same
+  interface is used by `ProvisionTpmFwUpdRollNonce` to **write** the
+  `ac61fe57-65dd-5240-b539-c7b42a868668` cached-policy record (0x58 bytes).
+* `Tpm2HierarchyChangeAuth_SetAuthBlob` wraps vendor command `0x93` with the
+  embedded TPM command `0x129` and sends the auth bytes directly as a TPM2B
+  — no hashing, no KDF, no policy digest. This is consistent with the
+  `BAD_AUTH` observations.
+* None of the GUIDs `f5b640aa…`, `0314dde5…` or `ac61fe57…` occur in the
+  live SPI dump in native, mixed-endian, or PE-dword byte order; the driver
+  constructs them from immediate dwords. Together with the fact that the
+  backing service is a **Boot Services** protocol, this explains why neither
+  the auth record nor the cached policy record is visible in the NVAR store
+  or in Linux `efivars`. A runtime dump of this protocol would require a UEFI
+  shell agent during POST; that route is **not authorized**.
+* Offline retry with the newly recovered roll nonce (active
+  `84084823…` and stale `bb178a6a…`): 122 nonce-derived keys × 513 DevCap
+  write chunks × AES-ECB/CTR/CBC/CFB/OFB plus HMAC/SHA tag checks produced
+  **no** structured plaintext or matching tag. Firmware-key assumption is
+  unchanged (key is TPM-internal).
+* Re-dumping the SPI flash after this session gave SHA-256
+  `a3bec04c7939de774851cfaca4e9361017e0fe7371a7ee02b10a1acae8bda8fc`
+  (607 NVAR records rather than 606). Both roll-nonce records are unchanged
+  at offsets `0x2ce80` and `0x4cede`, so ordinary NVRAM churn — not a change
+  to the recovered material — accounts for the hash drift.
+
 ## 10. Open questions
 
 0. ~~What is the auth value for NV `0x01802006`?~~ Answered in §6 and
