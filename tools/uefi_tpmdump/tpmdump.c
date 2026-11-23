@@ -77,6 +77,45 @@ static EFI_GUID DUMP_VAR_GUID = {
     0x6d9a4c31, 0x7b2e, 0x4f18, {0xa0, 0x53, 0xd1, 0x2f, 0x8c, 0x44, 0x19, 0x70}
 };
 
+/* Ultra-early markers.  The ESP file is written first using the boot
+ * services passed directly in SystemTable, before InitializeLib() has set
+ * the g* globals, so a SetVariable hang cannot hide the log. */
+static void mark_file_st(EFI_SYSTEM_TABLE *st, const CHAR8 *tag) {
+    if (!st || !st->BootServices) return;
+    EFI_BOOT_SERVICES *bs = st->BootServices;
+    if (!bs->LocateHandleBuffer || !bs->HandleProtocol) return;
+    EFI_HANDLE *handles = NULL;
+    UINTN nh = 0;
+    if (EFI_ERROR(bs->LocateHandleBuffer(ByProtocol,
+            &gEfiSimpleFileSystemProtocolGuid, NULL, &nh, &handles))) return;
+    if (!handles || !nh) return;
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = NULL;
+    if (EFI_ERROR(bs->HandleProtocol(handles[0], &gEfiSimpleFileSystemProtocolGuid,
+            (VOID **)&fs)) || !fs) { bs->FreePool(handles); return; }
+    EFI_FILE_PROTOCOL *root = NULL;
+    if (EFI_ERROR(fs->OpenVolume(fs, &root)) || !root) { bs->FreePool(handles); return; }
+    EFI_FILE_PROTOCOL *file = NULL;
+    UINTN n = 0;
+    while (tag[n]) ++n;
+    if (!EFI_ERROR(root->Open(root, &file, L"TPMDUMP.TXT",
+            EFI_FILE_MODE_CREATE | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_READ, 0)) && file) {
+        UINTN sz = n;
+        file->Write(file, &sz, (VOID *)tag);
+        file->Close(file);
+    }
+    root->Close(root);
+    bs->FreePool(handles);
+}
+
+static void mark_st(EFI_SYSTEM_TABLE *st, const char *tag) {
+    if (!st || !st->RuntimeServices || !st->RuntimeServices->SetVariable) return;
+    UINTN n = 0;
+    while (tag[n]) ++n;
+    st->RuntimeServices->SetVariable(L"TpmDump", &DUMP_VAR_GUID,
+        EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
+        EFI_VARIABLE_RUNTIME_ACCESS, n, (VOID *)tag);
+}
+
 static void write_var(void) {
     if (!gRT || !gRT->SetVariable) return;
     gRT->SetVariable(L"TpmDump", &DUMP_VAR_GUID,
@@ -140,14 +179,20 @@ static EFI_STATUS write_log(void) {
 
 EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     (void)ImageHandle;
+    /* File first: if SetVariable hangs on this firmware, the ESP still has
+       a breadcrumb.  Both helpers use SystemTable directly at this point. */
+    mark_file_st(SystemTable, "E0_ENTRY\n");
+    mark_st(SystemTable, "E0_ENTRY");
     InitializeLib(ImageHandle, SystemTable);
+    mark_file_st(SystemTable, "E1_INIT\n");
+    mark_st(SystemTable, "E1_INIT");
 
     ap("TPMDUMP v2\n");
     ap("gBS="); ax((UINT64)(UINTN)gBS, 16); ap(" gRT="); ax((UINT64)(UINTN)gRT, 16); ap("\n");
-    /* Persist the marker BEFORE touching the filesystem, so any hang in
-       write_log() still leaves a recoverable UEFI variable and console log. */
-    write_var();
+    mark_file_st(SystemTable, "E2_HEADER\n");
+    mark_st(SystemTable, "E2_HEADER");
     write_log();
+    write_var();
 
     EFI_HANDLE *handles = NULL;
     UINTN count = 0;
@@ -158,6 +203,7 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     }
     ap("\nLocateHandleBuffer st="); ax((UINT64)st, 16);
     ap(" count="); an(count); ap("\n");
+    write_log();
     write_var();
 
     if (!EFI_ERROR(st) && handles) {
@@ -195,6 +241,7 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
                         ap("  rec_len16="); an(rlen); ap("\n");
                     }
                 }
+                write_log();
                 write_var();
             }
         }
