@@ -35,11 +35,17 @@ The QR encoder is Project Nayuki's MIT-licensed `qrcodegen.c`, plus small libc
 shims (`qr_shim.c`) — without them, unresolved `abs`/`strlen` calls jump to a
 stub at `0xB0000` and fault with `#UD`.
 
+On-screen layout: `WELCOME TO TPMDUMP` at the top, `YYYY-MM-DD HH:MM:SS` from
+the CMOS RTC below it (port I/O — `gRT->GetTime()` faults here), the QR in the
+middle, and the full log hex-encoded at the bottom. Text is rasterised with a
+tiny 3x5 bitmap font in `qr_text.c`.
+
 QEMU validation: the **production** `tpmdump.efi` was booted in OVMF, a
 `screendump` was taken from QEMU's monitor, and `zbarimg` decoded the QR drawn
-on the screen back to the exact runtime log (`TPMDUMP v2 ... DONE`). No
-exception was raised. This OVMF exposes no GOP handle, so the PCI-BAR0 VGA
-framebuffer path is what produced the on-screen image.
+on the screen back to the exact runtime log (`TPMDUMP v2 ... DONE`). The header,
+RTC timestamp (`2026-11-23 17:43:12`) and hex payload were verified from the
+framebuffer pixels. No exception was raised. This OVMF exposes no GOP handle,
+so the PCI-BAR0 VGA framebuffer path produced the on-screen image.
 
 Build: `./build.sh` (gnu-efi, gcc, `ld -shared -Bsymbolic`, `objcopy`).
 

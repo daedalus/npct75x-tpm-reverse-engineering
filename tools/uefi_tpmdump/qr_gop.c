@@ -8,6 +8,14 @@
 #include <efilib.h>
 #include "qrcodegen.h"
 
+extern void qr_caption_top(volatile unsigned int *fb, unsigned int w,
+                           unsigned int pitch, const char *s);
+extern void qr_caption_time(volatile unsigned int *fb, unsigned int w,
+                            unsigned int pitch);
+extern void qr_caption_hex(volatile unsigned int *fb, unsigned int w,
+                           unsigned int h, unsigned int pitch,
+                           const unsigned char *data, unsigned long len);
+
 static UINT8 qr_temp[qrcodegen_BUFFER_LEN_MAX];
 static UINT8 qr_code[qrcodegen_BUFFER_LEN_MAX];
 
@@ -34,15 +42,18 @@ static EFI_PHYSICAL_ADDRESS vga_framebuffer(void) {
     return 0;
 }
 
-static void qr_paint(volatile UINT32 *fb, UINT32 w, UINT32 h, UINT32 pitch) {
+static void qr_paint(volatile UINT32 *fb, UINT32 w, UINT32 h, UINT32 pitch,
+                     const UINT8 *data, UINTN len) {
+    /* Reserve bands at the top and bottom for the captions. */
+    UINT32 qr_area = (h > 200) ? h - 200 : h;
     int qs = qrcodegen_getSize(qr_code);
     int total = qs + 8;                     /* 4-module quiet zone each side */
-    UINTN scale = h / (UINTN)total;
+    UINTN scale = qr_area / (UINTN)total;
     if (scale > w / (UINTN)total) scale = w / (UINTN)total;
     if (scale < 2) scale = 2;
     UINTN side = (UINTN)total * scale;
     UINTN ox = (w > side) ? (w - side) / 2 : 0;
-    UINTN oy = (h > side) ? (h - side) / 2 : 0;
+    UINTN oy = 64 + ((qr_area > side) ? (qr_area - side) / 2 : 0);
 
     for (UINTN y = 0; y < h; ++y)
         for (UINTN x = 0; x < w; ++x)
@@ -58,6 +69,10 @@ static void qr_paint(volatile UINT32 *fb, UINT32 w, UINT32 h, UINT32 pitch) {
                     fb[(y0 + dy) * pitch + (x0 + dx)] = 0x00000000; /* black */
         }
     }
+
+    qr_caption_top(fb, w, pitch, "WELCOME TO TPMDUMP");
+    qr_caption_time(fb, w, pitch);
+    qr_caption_hex(fb, w, h, pitch, data, len);
 }
 
 /* Hold long enough to photograph.  gBS->Stall() is unreliable here; use the
@@ -93,7 +108,7 @@ EFI_STATUS qr_show(const UINT8 *data, UINTN len) {
             volatile UINT32 *fb = (volatile UINT32 *)(UINTN)gop->Mode->FrameBufferBase;
             qr_paint(fb, gop->Mode->Info->HorizontalResolution,
                      gop->Mode->Info->VerticalResolution,
-                     gop->Mode->Info->PixelsPerScanLine);
+                     gop->Mode->Info->PixelsPerScanLine, data, len);
             qr_hold();
             return EFI_SUCCESS;
         }
@@ -103,7 +118,7 @@ EFI_STATUS qr_show(const UINT8 *data, UINTN len) {
        The std VGA mode used here is 1280x800x32 with pitch 1280. */
     EFI_PHYSICAL_ADDRESS base = vga_framebuffer();
     if (!base) return EFI_NOT_FOUND;
-    qr_paint((volatile UINT32 *)(UINTN)base, 1280, 800, 1280);
+    qr_paint((volatile UINT32 *)(UINTN)base, 1280, 800, 1280, data, len);
     qr_hold();
     return EFI_SUCCESS;
 }
