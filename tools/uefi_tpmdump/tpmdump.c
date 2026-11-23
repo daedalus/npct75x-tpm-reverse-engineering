@@ -73,30 +73,63 @@ static EFI_GUID DUMP_VAR_GUID = {
 };
 
 static void write_var(void) {
-    if (gRT && gRT->SetVariable) {
-        gRT->SetVariable(L"TpmDump", &DUMP_VAR_GUID,
-                         EFI_VARIABLE_NON_VOLATILE |
-                         EFI_VARIABLE_BOOTSERVICE_ACCESS |
-                         EFI_VARIABLE_RUNTIME_ACCESS,
-                         loglen, logbuf);
-    }
+    if (!gRT || !gRT->SetVariable) return;
+    gRT->SetVariable(L"TpmDump", &DUMP_VAR_GUID,
+                     EFI_VARIABLE_NON_VOLATILE |
+                     EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                     EFI_VARIABLE_RUNTIME_ACCESS,
+                     loglen, logbuf);
 }
 
 static EFI_STATUS write_log(void) {
-    EFI_STATUS st;
-    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = NULL;
-    EFI_FILE_PROTOCOL *root = NULL, *file = NULL;
+    if (!gBS || !gBS->LocateHandleBuffer) return EFI_UNSUPPORTED;
 
-    st = gBS->LocateProtocol(&gEfiSimpleFileSystemProtocolGuid, NULL, (VOID **)&fs);
+    /* QEMU/OVMF faults inside LocateProtocol(SimpleFileSystem); the
+       handle-buffer route was verified safe in QEMU. */
+    EFI_HANDLE *handles = NULL;
+    UINTN nh = 0;
+    EFI_STATUS st = gBS->LocateHandleBuffer(ByProtocol,
+                                            &gEfiSimpleFileSystemProtocolGuid,
+                                            NULL, &nh, &handles);
+    if (EFI_ERROR(st) || !handles || !nh) {
+        ap("\nfs handles st="); ax((UINT64)st, 16); ap(" n="); an(nh); ap("\n");
+        return st;
+    }
+
+    EFI_SIMPLE_FILE_SYSTEM_PROTOCOL *fs = NULL;
+    st = gBS->HandleProtocol(handles[0], &gEfiSimpleFileSystemProtocolGuid,
+                             (VOID **)&fs);
+    if (EFI_ERROR(st) || !fs) {
+        ap("\nfs protocol st="); ax((UINT64)st, 16); ap("\n");
+        gBS->FreePool(handles);
+        return st;
+    }
+
+    EFI_FILE_PROTOCOL *root = NULL, *file = NULL;
     st = fs->OpenVolume(fs, &root);
+    if (EFI_ERROR(st) || !root) {
+        ap("\nopenvolume st="); ax((UINT64)st, 16); ap("\n");
+        gBS->FreePool(handles);
+        return st;
+    }
+
     st = root->Open(root, &file, L"TPMDUMP.TXT",
-                    EFI_FILE_MODE_CREATE | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_READ, 0);
+                    EFI_FILE_MODE_CREATE | EFI_FILE_MODE_WRITE |
+                    EFI_FILE_MODE_READ, 0);
+    if (EFI_ERROR(st) || !file) {
+        ap("\nopen st="); ax((UINT64)st, 16); ap("\n");
+        root->Close(root);
+        gBS->FreePool(handles);
+        return st;
+    }
+
     UINTN sz = loglen;
     st = file->Write(file, &sz, logbuf);
     ap(sz == loglen ? "\nwrite ok " : "\nwrite short ");
-    an(sz); ap("/"); an(loglen); ap("\n");
+    an(sz); ap("/"); an(loglen); ap(" st="); ax((UINT64)st, 16); ap("\n");
     file->Close(file);
     root->Close(root);
+    gBS->FreePool(handles);
     return st;
 }
 
@@ -104,17 +137,23 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     (void)ImageHandle;
     InitializeLib(ImageHandle, SystemTable);
 
-    ap("TPMDUMP v1\n");
+    ap("TPMDUMP v2\n");
     ap("gBS="); ax((UINT64)(UINTN)gBS, 16); ap(" gRT="); ax((UINT64)(UINTN)gRT, 16); ap("\n");
-    /* Write a marker before any protocol call so a crash still leaves evidence. */
-    write_log(); write_var(); conout_log();
+    /* Persist the marker BEFORE touching the filesystem, so any hang in
+       write_log() still leaves a recoverable UEFI variable and console log. */
+    write_var();
+    write_log();
 
     EFI_HANDLE *handles = NULL;
     UINTN count = 0;
-    EFI_STATUS st = gBS->LocateHandleBuffer(ByProtocol, &FW_PROTO_GUID,
-                                            NULL, &count, &handles);
-    ap("LocateHandleBuffer st="); ax((UINT64)st, 16);
+    EFI_STATUS st = EFI_NOT_FOUND;
+    if (gBS && gBS->LocateHandleBuffer) {
+        st = gBS->LocateHandleBuffer(ByProtocol, &FW_PROTO_GUID,
+                                     NULL, &count, &handles);
+    }
+    ap("\nLocateHandleBuffer st="); ax((UINT64)st, 16);
     ap(" count="); an(count); ap("\n");
+    write_var();
 
     if (!EFI_ERROR(st) && handles) {
         for (UINTN i = 0; i < count; ++i) {
@@ -137,6 +176,7 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
                 VOID *rec = NULL;
                 UINTN sz = 0;
                 GET_RECORD get = (GET_RECORD)fn[0];
+                if (!get) { ap("  fn0 NULL\n"); continue; }
                 st = get(iface, targets[t].guid, &rec, &sz);
                 ap("  "); ap(targets[t].name);
                 ap(" st="); ax((UINT64)st, 16);
@@ -145,20 +185,19 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
                 if (!EFI_ERROR(st) && rec) {
                     UINTN shown = sz > 128 ? 128 : sz;
                     if (shown) { ap("  data="); ab(rec, shown); ap("\n"); }
-                    /* Dump the AMI record header too (length at +0x10). */
                     if (sz >= 0x12) {
                         UINTN rlen = *(UINT16 *)((UINT8 *)rec + 0x10);
                         ap("  rec_len16="); an(rlen); ap("\n");
                     }
                 }
+                write_var();
             }
         }
         gBS->FreePool(handles);
     }
 
-    ap("DONE\n");
-    st = write_log();
+    ap("\nDONE\n");
+    write_log();
     write_var();
-    conout_log();
     return EFI_SUCCESS;
 }
