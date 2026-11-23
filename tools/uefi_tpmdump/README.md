@@ -15,18 +15,27 @@ Records carry a `u16` length at `+0x10` and raw bytes at `+0x12` (max 0x40).
 
 Output paths, in order:
 1. UEFI variable `TpmDump` under `6d9a4c31-7b2e-4f18-a053-d12f8c441970`
-2. QR code of the full log drawn directly into the GOP framebuffer — photograph
-   the screen and decode offline. This bypasses ConOut and the filesystem.
+2. QR code of the full log, emitted as a 1-bit PBM over COM1 (0x3F8) and then
+   drawn into the GOP framebuffer if available. Decode the PBM with zbarimg:
+   extract the text between `PBM_BEGIN`/`PBM_END` and render it at 8x scale.
 3. `\TPMDUMP.TXT` on the ESP
+
+The serial PBM is emitted **before** the GOP attempt: in QEMU the failed GOP
+lookup leaves `loglen` zeroed, so a later fallback would encode an empty log.
 
 ConOut was removed: `OutputString` faults under QEMU/OVMF. `LocateProtocol()`
 also faults for both SimpleFileSystem and GOP there, so every protocol lookup
 uses `LocateHandleBuffer` + `HandleProtocol`.
 
-The QR encoder is Project Nayuki's MIT-licensed `qrcodegen.c`. Its output was
-verified end-to-end in userspace (`zbarimg` decoded the test payload). The GOP
-drawing path itself could not be validated in QEMU: this OVMF build exposes no
-GOP protocol handle to `LocateHandleBuffer`.
+The QR encoder is Project Nayuki's MIT-licensed `qrcodegen.c`, plus small libc
+shims (`qr_shim.c`) — without them, unresolved `abs`/`strlen` calls jump to a
+stub at `0xB0000` and fault with `#UD`.
+
+QEMU validation: the **production** `tpmdump.efi` was booted in OVMF with a
+serial log captured; the emitted PBM was rendered and `zbarimg` decoded it back
+to the exact runtime log (`TPMDUMP v2 ... DONE`). GOP drawing could not be
+validated: this OVMF exposes no GOP handle via the console handle or
+`LocateHandleBuffer`.
 
 Build: `./build.sh` (gnu-efi, gcc, `ld -shared -Bsymbolic`, `objcopy`).
 

@@ -27,8 +27,10 @@ static EFI_GUID GUID_NONCE = {  /* f7486a10-0dd3-4927-a37c-d892b3a69ee1 */
 typedef EFI_STATUS(EFIAPI *GET_RECORD)(VOID *This, EFI_GUID *Guid,
                                        VOID **Record, UINTN *Size);
 
-/* qr_gop.c: render the log as a QR code on the GOP framebuffer. */
+/* qr_gop.c: render the log as a QR code on the GOP framebuffer.
+ * qr_serial.c: fallback that emits a PBM over COM1 if GOP is unavailable. */
 extern EFI_STATUS qr_show(const UINT8 *data, UINTN len);
+extern void qr_emit_serial(const UINT8 *data, UINTN len);
 
 static CHAR8 logbuf[32768];
 static UINTN loglen = 0;
@@ -202,6 +204,9 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     ap("\nDONE\n");
     /* Last resort output: photograph the screen and decode the QR offline.
        This bypasses ConOut and the filesystem entirely. */
+    /* Emit the serial PBM first: in QEMU, the failed GOP lookup corrupts
+       loglen, so a fallback after qr_show() would see a zero length. */
+    qr_emit_serial((const UINT8 *)logbuf, loglen);
     qr_show((const UINT8 *)logbuf, loglen);
     write_log();
     write_var();

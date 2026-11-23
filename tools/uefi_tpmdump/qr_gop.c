@@ -14,21 +14,28 @@ static UINT8 qr_code[qrcodegen_BUFFER_LEN_MAX];
 /* Return EFI_SUCCESS if a QR was drawn, otherwise an error status. */
 EFI_STATUS qr_show(const UINT8 *data, UINTN len) {
     if (!data || !len || len > 2000) return EFI_INVALID_PARAMETER;
-    if (!gBS || !gBS->LocateHandleBuffer) return EFI_UNSUPPORTED;
+    if (!gBS || !gBS->HandleProtocol) return EFI_UNSUPPORTED;
 
-    /* LocateProtocol() faults in this OVMF build; the handle-buffer route
-       was verified safe in QEMU. */
-    EFI_HANDLE *handles = NULL;
-    UINTN nh = 0;
-    EFI_STATUS st = gBS->LocateHandleBuffer(ByProtocol,
-                                            &gEfiGraphicsOutputProtocolGuid,
-                                            NULL, &nh, &handles);
-    if (EFI_ERROR(st) || !handles || !nh) return st;
-
+    /* The console-out handle already has GOP installed in graphics mode.
+       This avoids LocateProtocol() (which faults in OVMF) entirely. */
     EFI_GRAPHICS_OUTPUT_PROTOCOL *gop = NULL;
-    st = gBS->HandleProtocol(handles[0], &gEfiGraphicsOutputProtocolGuid,
-                             (VOID **)&gop);
-    gBS->FreePool(handles);
+    EFI_STATUS st = EFI_NOT_FOUND;
+    if (gST && gST->ConsoleOutHandle) {
+        st = gBS->HandleProtocol(gST->ConsoleOutHandle,
+                                 &gEfiGraphicsOutputProtocolGuid,
+                                 (VOID **)&gop);
+    }
+    if (EFI_ERROR(st) || !gop) {
+        EFI_HANDLE *handles = NULL;
+        UINTN nh = 0;
+        st = gBS->LocateHandleBuffer(ByProtocol,
+                                     &gEfiGraphicsOutputProtocolGuid,
+                                     NULL, &nh, &handles);
+        if (EFI_ERROR(st) || !handles || !nh) return st;
+        st = gBS->HandleProtocol(handles[0], &gEfiGraphicsOutputProtocolGuid,
+                                 (VOID **)&gop);
+        gBS->FreePool(handles);
+    }
     if (EFI_ERROR(st) || !gop || !gop->Mode || !gop->Mode->Info) return st;
 
     UINT32 w = gop->Mode->Info->HorizontalResolution;
