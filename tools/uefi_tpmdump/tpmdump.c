@@ -88,12 +88,9 @@ static EFI_STATUS write_log(void) {
     EFI_FILE_PROTOCOL *root = NULL, *file = NULL;
 
     st = gBS->LocateProtocol(&gEfiSimpleFileSystemProtocolGuid, NULL, (VOID **)&fs);
-    if (EFI_ERROR(st) || !fs) { ap("FS locate failed\n"); Print(L"FS locate failed st=%llx\n", (unsigned long long)st); return st; }
     st = fs->OpenVolume(fs, &root);
-    if (EFI_ERROR(st) || !root) { ap("OpenVolume failed\n"); Print(L"OpenVolume failed st=%llx\n", (unsigned long long)st); return st; }
     st = root->Open(root, &file, L"TPMDUMP.TXT",
                     EFI_FILE_MODE_CREATE | EFI_FILE_MODE_WRITE | EFI_FILE_MODE_READ, 0);
-    if (EFI_ERROR(st) || !file) { ap("file open failed\n"); Print(L"file open failed st=%llx\n", (unsigned long long)st); return st; }
     UINTN sz = loglen;
     st = file->Write(file, &sz, logbuf);
     ap(sz == loglen ? "\nwrite ok " : "\nwrite short ");
@@ -107,10 +104,8 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     (void)ImageHandle;
     InitializeLib(ImageHandle, SystemTable);
 
-    Print(L"TPMDUMP v1\n");
     ap("TPMDUMP v1\n");
     ap("gBS="); ax((UINT64)(UINTN)gBS, 16); ap(" gRT="); ax((UINT64)(UINTN)gRT, 16); ap("\n");
-    Print(L"gBS=%p gRT=%p\n", gBS, gRT);
     /* Write a marker before any protocol call so a crash still leaves evidence. */
     write_log(); write_var(); conout_log();
 
@@ -118,7 +113,6 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     UINTN count = 0;
     EFI_STATUS st = gBS->LocateHandleBuffer(ByProtocol, &FW_PROTO_GUID,
                                             NULL, &count, &handles);
-    Print(L"LocateHandleBuffer st=%llx count=%d\n", (unsigned long long)st, (int)count);
     ap("LocateHandleBuffer st="); ax((UINT64)st, 16);
     ap(" count="); an(count); ap("\n");
 
@@ -163,10 +157,8 @@ EFI_STATUS efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable) {
     }
 
     ap("DONE\n");
-    Print(L"DONE\n");
     st = write_log();
     write_var();
     conout_log();
-    Print(L"write_log st=%llx\n", (unsigned long long)st);
     return EFI_SUCCESS;
 }
