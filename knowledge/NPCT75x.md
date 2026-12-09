@@ -229,6 +229,16 @@ fix was confirmed two ways: by replaying the byte layout observed in
 authorization area sits between the handle area and the parameter area.
 Responses keep the other order: `paramSize | params | authArea`.
 
+**Correction (§10.77, 2026-12-09):** that response order is complete
+only for handle-less commands. A SESSIONS response that returns handles
+places the handle area *before* `paramSize`:
+`handles | paramSize | params | authArea(nonce || attrs || hmac)` (no
+session-handle field in the response authArea). Verified byte-exact
+against an ESYS `tpm2_createprimary` capture on this unit (handle
+`0x80ffffff` at offset 10, `paramSize=467` at offset 14); see §10.77.
+`tpm_re.wire.parse_response` now takes `num_handles` for this case
+(default 0, preserving handle-less behaviour).
+
 Minimal working `NV_Read` (35 bytes):
 
 ```
@@ -3345,6 +3355,14 @@ no wedge, no S3 needed.
 `rc=0x185` therefore measured the *endorsement* hierarchy as disabled.
 See §10.76 for the full handle correction.
 
+**Correction (§10.77, 2026-12-09):** superseded in turn. Rounds 22–23
+proved the `rc=0x185` here (and in §10.69) was a NO_SESSIONS marshaling
+artifact (no auth session and a truncated parameter area), not a
+hierarchy-enable measurement. The owner hierarchy the identical
+marshaling rejected in §10.69 in fact creates primaries successfully
+once marshaled correctly (§10.77). Endorsement enable state is therefore
+*unmeasured* with a valid session, not measured disabled. See §10.77.
+
 ## 10.69 CRB ctrl_cancel retry: owner hierarchy also rejects CreatePrimary (rc 0x185); cancel pending after two attempts (2026-12-09)
 
 **Authorization.** User said "continue" on §10.68's proposed retry:
@@ -3383,6 +3401,15 @@ not `0x4000000C` (that is `TPM_RH_PLATFORM`), and §10.68 already sent
 and owner (here) are the disabled hierarchies; platform is enabled but
 auth-gated (§10.75 account, handle-corrected in §10.76). No endorsement
 retry remains — all three parents are now measured. See §10.76.
+
+**Correction (§10.77, 2026-12-09):** superseded. The owner hierarchy is
+enabled with empty auth: a correctly marshaled CreatePrimary under
+`TPM_RH_OWNER` succeeds over both TIS (`/dev/tpmrm0`) and CRB loc0
+(§10.77, rounds 23b–23e). The `rc=0x185` in this section was a
+NO_SESSIONS marshaling artifact, and the symmetric endorsement result
+in §10.68 likewise does not measure endorsement state (unmeasured with
+a valid session). What survives from §§10.68–10.69 is only that those
+particular sends tested marshaling, not `ctrl_cancel`. See §10.77.
 
 ## 10.70 Internal-memory accessibility: complete MMIO aperture sweep — no hidden blocks (2026-12-09)
 
@@ -3619,6 +3646,14 @@ auth gate (§§10.71–10.74); endorsement auth state was not measured here.
 The CVE/cancel unreachability conclusions survive with corrected
 reasons. See §10.76.
 
+**Correction (§10.77, 2026-12-09):** the unreachability conclusions are
+withdrawn. Using the owner hierarchy (enabled, empty auth) with a raw
+HMAC session, rounds 23b–23e created and loaded a KEYEDHASH/HMAC key
+and reached both CVE-2025-2884 Sign triggers (`hashAlg` NULL and
+`0xFFFF`) for the first time; both were cleanly rejected
+`HASH(parameter 2)` with no hard fault. CRB `ctrl_cancel` was likewise
+exercised live (`rc=0x909`). See §10.77.
+
 ## 10.76 BIOS capsule reversal: DXE platform auth is fresh random per Clear, never persisted — capsule route closed; hierarchy-handle corrections (2026-12-09)
 
 **Scope: offline only, no TPM sends.** Source is the official Lenovo
@@ -3718,4 +3753,126 @@ retry needed. Withdrawn: "endorsement authValue non-empty measured"
 (§§10.68–10.69). This correction is offline (spec constants + DXE code);
 no live sends were made or are needed for it.
 
+**Correction (§10.77, 2026-12-09):** the hierarchy map in the paragraph
+above is itself superseded by live measurement. Owner is enabled with
+empty auth (successful raw CreatePrimary, rounds 23b–23e); platform
+remains enabled-but-auth-gated (§§10.71–10.74, §10.75); endorsement is
+unmeasured with a valid session (the §10.68 `rc=0x185` was a NO_SESSIONS
+marshaling artifact, by symmetry with the owner result in §10.69).
+The BIOS-capsule verdict of this section (fresh random platform auth,
+never persisted) is unaffected. See §10.77.
 
+
+
+## 10.77 Raw HMAC-session CreatePrimary/Create/Load works; CRB ctrl_cancel confirmed live; CVE-2025-2884 Sign triggers cleanly rejected (2026-12-09)
+
+**Scope.** Rounds 22–23 (2026-12-09): raw, library-free TPM2 command
+chains over `/dev/tpmrm0` (TIS) and CRB loc0 (raw MMIO), aimed first at
+exercising `CRB_CANCEL_INVOKE` against a genuinely in-flight
+CreatePrimary keygen and second at reaching the CVE-2025-2884
+`CryptHmacSign` trigger condition (loaded KEYEDHASH/HMAC key, scheme
+HMAC). The rounds were run under explicit authorization of the exact
+scripts presented; the user then directed that non-breaking,
+non-rebooting work proceed without per-action authorization prompts.
+Scripts/logs in `/tmp/opencode/` (`cve2884_probe2.py` final SHA-256
+`4240c3d3…`, `crb_cancel_probe2.py` SHA-256 `04ecd703…`); no firmware
+readout resulted and the dump objective remains open.
+
+**Round 22 — two marshaling bugs in our probes (not TPM behaviour).**
+(a) `TPMS_SENSITIVE_CREATE` has no `sensitiveType` field; a spurious
+leading field made CreatePrimary fail `rc=0x1d5 SIZE(parameter 1)` on
+both transports. The correct both-empty encoding is the outer TPM2B
+wrapping `userAuth` TPM2B + `data` TPM2B, i.e. `0004 0000 0000`
+(libtss2-mu verified). (b) With that fixed, password-session
+CreatePrimary returned `rc=0x3da INSUFFICIENT(parameter 3)` on both
+TIS and CRB, with session attributes `0x00` and `0x01` alike
+(`pw_attrs` discriminator), i.e. independent of the attrs byte.
+
+**Round 23 root cause — missing parameter tail.** `TPM2_CreatePrimary`
+and `TPM2_Create` take two further parameters after `inPublic`:
+`outsideInfo` (TPM2B_DATA) and `creationPCR` (TPML_PCR_SELECTION).
+Both empty they marshal to `0000` + `00000000` (6 bytes; libtss2-mu
+`mu_check2.c` proof == the 6 trailing bytes ESYS appends in its
+capture). Omitting them makes NPCT unmarshal hit end-of-buffer at
+`outsideInfo`: `INSUFFICIENT(parameter 3)`, raised before any auth
+check, on PW and HMAC sessions alike. The round-22 PW results were
+therefore *not* evidence that this firmware demands HMAC sessions.
+With the tail appended, our CreatePrimary parameter area is
+byte-identical to the ESYS capture (131 B total).
+
+**HMAC session — formula verified both directions.** Unbound/unsalted
+(`tpmKey=bind=TPM_RH_NULL`, as ESYS sends): sessionKey is the empty
+buffer, HMAC key is the entity authValue (empty in these probes),
+`authHMAC = HMAC(cpHash || nonceCallerCmd || lastNonceTPM || 0x01)`
+with `cpHash = SHA256(cc || Name(authHandle) || params)`. A read+write
+`strace` capture of a benign `tpm2_createprimary`
+(`/tmp/opencode/createprimary_capture2.log`, SHA-256 `40d3932d…`)
+let us verify: our computed command HMAC MATCHES ESYS's captured
+command HMAC, and the response HMAC
+`HMAC(rpHash || nextNonceTPM || nonceCallerCmd || attrs)` with
+`rpHash = SHA256(rc || cc || params)` MATCHES ESYS's captured
+response. Nonce rolling from each response authArea is thus correct.
+
+**SESSIONS response layout on this unit (corrects §5.2).** Byte-exact
+against both the ESYS capture and our own round-23b run (554 B
+CreatePrimary response):
+`header || handles || parameterSize || params || authArea`, with the
+response authArea being `nonceTPM2B || attrs || hmacTPM2B` and *no*
+session-handle field. Our earlier `parameterSize`-first assumption
+(and `tpm_re.wire.parse_response`'s offset-10 read) mispicked the
+handle/nonce and aborted round 23b safely after a successful
+CreatePrimary. NPCT transient handles descend from `0x80ffffff`
+(first primary `0x80ffffff`, loaded child `0x80fffffe`); sessions are
+`0x02000000`, `0x02000001`, …. `parse_response` now accepts
+`num_handles` (default 0) and returns a `handles` tuple; tests cover
+the handle-returning shape taken from this capture.
+
+**Parent-Name fix (round 23c).** Create under a transient primary
+failed `rc=0x98e AUTH_FAIL(session 1)` when the cpHash Name was hashed
+from the creation *template* public (empty unique). The response-HMAC
+check proved the nonce roll correct, isolating the Name: it must be
+`nameAlg || H(returned outPublic)` with the unique field filled
+(primary Name here `000b80a828…8f`, identical across runs — the owner
+primary is deterministic). Fixed in the script; Create/Load then
+succeeded.
+
+**CRB cancel — confirmed live (round 23b).** `214/0x02` switch to CRB,
+loc0 `StartAuthSession` ok, then CreatePrimary (owner, full 131 B
+parameter area) genuinely entered keygen: still busy at +300 ms,
+`ctrl_cancel=1` written at +0.301 s, invoke finished at +0.306 s with
+`rc=0x909 CANCELED` (the dossier's first live CRB cancel). Session
+flush `rc=0x000`, `214/0x01` switchback `rc=0x000`, baseline identical
+afterwards, no S3 needed. Loc4 untouched throughout.
+
+**CVE chain — trigger reached, cleanly rejected (rounds 23d–23e).**
+Over `/dev/tpmrm0` with the HMAC session: CreatePrimary owner
+(`0x80ffffff`, ~2.4 s, `rc=0x000`) → Create KEYEDHASH/HMAC-SHA256 key
+(priv 158 B, pub 48 B, `rc=0x000`) → Load (`0x80fffffe`, `rc=0x000`) →
+Sign with scheme HMAC, `hashAlg=TPM_ALG_NULL (0x0010)`:
+`rc=0x2c3 HASH(parameter 2)` in 62 ms. A clean error response carries
+no authArea nonce to roll, so round 23d stopped there; round 23e
+restarted the session (new handle `0x02000001`, old flushed `rc=0x000`)
+and sent `hashAlg=0xFFFF`: again `rc=0x2c3 HASH(parameter 2)` in
+62 ms — no timeout, no hard fault, no wedge. Flush key/primary/
+session all `rc=0x000`; `tpm2-abrmd` restarted; baseline
+`204/213/216` byte-identical after; transient/session handle lists
+empty.
+
+**Corrected hierarchy/auth state.** Owner: enabled, empty auth
+(raw CreatePrimary succeeds; consistent with `tpm2_tools`). Platform:
+enabled, non-empty unknown auth (`rc=0x9A2`, §§10.71–10.74). Endorsement:
+unmeasured with a valid session — the §10.68/§10.69 `rc=0x185` results
+were NO_SESSIONS marshaling artifacts and measure no hierarchy state
+(see Correction (§10.77) notes in §§10.68, 10.69, 10.75, 10.76).
+
+**Verdict.** (1) CRB `ctrl_cancel` works on NPCT75x: aborts an
+in-flight keygen in ~5 ms with `TPM_RC_CANCELED`. (2) The
+CVE-2025-2884 construction (loaded HMAC signing key + Sign) *is*
+reachable from the OS via the owner hierarchy — withdrawing §10.75's
+unreachability conclusion — but on this unit/firmware (7.2.2.0) both
+`hashAlg` variants tested are rejected at scheme validation
+(`HASH(parameter 2)`) before any OOB behaviour; no fault observed.
+Other key/scheme variants remain untested. (3) Raw HMAC-session
+object creation is fully operational here, which also reopens nothing
+for the firmware-dump objective: the vendor command set still
+contains no readback primitive (§§10.46/10.64).
