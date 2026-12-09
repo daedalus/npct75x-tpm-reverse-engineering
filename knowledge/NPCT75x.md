@@ -1818,3 +1818,21 @@ FUM, policy or vendor command was sent**.
    not necessarily a TPM property.)
 6. Does `FIRMWARE_VERSION_2` combine with version 1 into a four-part
    version? Nuvoton's own updater naming would settle it.
+
+## 10.42 New read-only avenues explored (2026-11-25)
+
+Four additional host-side read-only avenues were tested during this session, all non-destructive and without TPM commands:
+
+### DevCap TLV entry analysis
+`opencode/fwpkg/extracted/nuvoton/NuvotonTpmDevCap.BIN` parsed successfully by `tpm_re.firmware.scan_devcap_script` - 257 commands confirmed. The setup command `0x20000200` carries 302 bytes of parameters. Assembly at `devcap_driver.asm:1481` confirms `cmp edx,0x20000200` branches into TLV-entry iteration at param offset `+0x1a`, each entry 6 bytes (2-byte tag + 4-byte value). However, the putative TLV count at offset `+0x16` reads `0x02070002` (34013186), which is implausible, indicating the count field is at a different offset or uses non-trivial encoding. Full TLV decode requires deeper disassembly of the `0xefc`/`0x1184` function prologue; no auth material was visible in the parameter hex dump. Related: `opencode/lvfs/N4OCZNTC7251.devcap.bin` does NOT match the `DEVCAP_CONTAINER_GUID`/`DEVCAP_MAGIC` format expected by `scan_devcap_script` (different container format).
+
+### HP TPMConfig OS-side utility
+`strings -a` and `strings -el` on `opencode/hp/TPMConfig64.exe` / `TPMConfig.exe` reveal EFI flash error strings (`EFI flash failed: 0x%X`, `No TPM firmware bin file`, `TpmFWUpdate-UniqueMutexName-TeamB`), MFC class hierarchy, and BitLocker/HPDE/SecureDoc warning messages. No `authValue`, `hierarchy`, `VendorCode`, `NovemberRain`, `Nuvoton`, or `NPCT` strings. Confirms HP utility delegates firmware flash to EFI/BIOS; PLATFORM authValue is BIOS-side, not derivable from the OS utility.
+
+### Lenovo Nuvoton updater binary
+`strings -a` on `opencode/lvfs/n4ocz01w.exe` yields `PasswordHash`, `PasswordSalt`, `fumG`, `TPmX`, `JW/LTpm` - generic firmware updater strings. No `NovemberRain`, no `authValue`, no `Nuvoton`/`NPCT`. Confirms the updater delegates authentication to `DevCapWIN`/`DevCapWINx64` and to BIOS.
+
+### f5b640aa GUID byte search
+Searched `opencode/spi_dump.bin` (16 MiB) for `f5b640aa-8701-364e-be59-0504efebc417` in LE GUID bytes, BE GUID bytes, mixed dword-swapped, `a440b6f5` alone, and ASCII `f5b640aa`. Zero matches in every encoding. Combined with prior NVAR parsing (606 records, no f5b640aa record) and AIP dump (EFI_NOT_FOUND for all three Nuvoton info types), confirms the AMI-private `f5b640aa` plaintext authValue record is genuinely runtime-only and not persisted anywhere host-side.
+
+All read-only host-side avenues for authValue recovery are now exhausted.

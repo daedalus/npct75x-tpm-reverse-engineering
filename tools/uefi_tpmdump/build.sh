@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 CFLAGS="-I/usr/include/efi -I/usr/include/efi/x86_64 -I/usr/include/efi/protocol -I. \
--fno-stack-protector -fshort-wchar -fpic -fPIE -ffreestanding -fno-builtin -O2 -m64"
+-DHAVE_USE_MS_ABI -fno-stack-protector -fshort-wchar -fpic -fPIE -ffreestanding -fno-builtin -O2 -m64"
 /usr/bin/gcc $CFLAGS -c tpmdump.c -o tpmdump.o
 /usr/bin/gcc $CFLAGS -c qr_gop.c -o qr_gop.o
 /usr/bin/gcc $CFLAGS -c qr_text.c -o qr_text.o

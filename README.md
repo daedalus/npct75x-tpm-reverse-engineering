@@ -24,8 +24,27 @@ The toolkit was written while reverse engineering the discrete TPM in a Lenovo T
   AMI-private record (GUID `f5b640aa…`, `u16` length @0x10, bytes @0x12) and
   submits it directly as the TPM2B authValue in vendor command `0x93`. The
   record is not in the dumped NVAR store, so the value is still unknown
-  (knowledge §9.21). A read-only SPI dump *did* recover the previously
+  (knowledge §9.21, §10.37). A read-only SPI dump *did* recover the previously
   "absent" `TpmFwUpdRollNonce` (§9.20); parser in `tpm_re/nvram.py`.
+* The protocol holding that record is the standard **EFI Adapter Information
+  Protocol** (`e5dd1403-d622-c24e-8488-c71b17f5e802`), not the byte-reversed
+  GUID printed by Ghidra; the earlier `uefi_tpmdump` agent used the wrong
+  fields and was never booted. A corrected read-only agent at
+  [`tools/uefi_aip_dump/`](tools/uefi_aip_dump/) was deployed and booted once
+  (2026-11-25T15:47Z): this firmware exposes only two unrelated AIP version
+  records, and all queries for the auth/policy/nonce GUIDs returned
+  `EFI_NOT_FOUND`. The plaintext record is therefore absent from both the NVAR
+  store and runtime AIP; see knowledge §10.38–10.39.
+* The four `tools/uefi_tpm*` agents are now consolidated into one read-only
+  image at [`tools/uefi_tpm_agent/`](tools/uefi_tpm_agent/). It defaults to
+  `AIP + PROBE + FLASH`; `HOOK`/`TRIGGER` are opt-in and log-and-block only.
+  The forwarding v1 hook and OVMF QR/COM1 shims were dropped. Two QEMU/OVMF
+  smoke tests passed (default passive modes and a forced hook-mode fail-closed
+  check). After fresh authorization the stale diagnostic boot entries and ESP
+  files were removed, the agent was deployed as `Boot0003* TPMAGENT`, and a
+  one-shot passive run completed cleanly at 2026-11-25T16:10Z with `DONE`; the
+  preserved log confirms the same absent AIP records and absent flash transport.
+  `BootNext` was consumed and `BootCurrent=0001`; see knowledge §10.40–10.41.
 * The BIOS image contains **AMD fTPM**, not NPCT75x firmware. The AMI FMP
   driver is a version-reporting/capsule-dispatch shim; its `SetImage` path and
   the `AMI ` capsule layout are decoded in section 7.1 of the knowledge file.
@@ -86,6 +105,16 @@ The toolkit was written while reverse engineering the discrete TPM in a Lenovo T
   `0`/`±1`/`±926`). On pure ciphertext the equality z-score is a perfect random
   null (std 1.001, max 4.85), best window is 11/512 zero bytes, and the longest
   exact shared run is 0 — no keystream reuse or shifted copy. §10.9.
+* `tools/fw_slide_all.py` applies that sliding-window XOR differential to all
+  five firmware streams (7.2.0.2, 7.2.2.0 and three 7.2.5.1 paths, ten
+  pairs). With DevCap framing stripped, every pair stays at the random null:
+  z std ≈ 1, max 4.44–5.32, best 11–13/512 zero bytes, zero shared 8-byte
+  runs. Reports land in `out/firmware/analysis/slide_all/`. §10.22.
+* `python3 tools/fw_lenovo_capsule.py` audits the public Lenovo 7.2.5.1
+  capsule `N4OCZNTC7251.cap` preserved under `opencode/lvfs/`. Its 257-command
+  DevCap script is byte-identical to HP section 1 and its stream equals HP
+  `sec1`; both 256-byte blobs fail the semiprime test; no authValue or new key
+  is present. §10.26.
 * `python3 tools/fw_crypto_harness.py` runs the whole offline audit in one
   command: tool inventory, byte/bit randomness (chi-squared, bit-plane z,
   autocorrelation, runs), compression, above-chance magic signatures, nonce
@@ -328,8 +357,9 @@ targets as arguments and sit behind the `--allow-vendor` / `--allow-da` gates
 described above. The retained `opencode/` directory is scratch evidence, not
 tooling. Scripts deliberately **not** ported include `sel_sweep.py` (its
 1-byte selector sweep wedged the TPM — §10.15), `read_sweep.py`, and the
-`append_hyp*.py` / `update_hyp5.py` HYPOTHESES.csv mutators (that file is a
-frozen 151-row audit trail). `tools/fum_probe.py` is the only live FUM tool.
+`append_hyp*.py` / `update_hyp5.py` HYPOTHESES.csv mutators (that file is an
+append-only 177-row audit trail). `tools/fum_probe.py` is the only live FUM
+tool.
 
 ## Roadmap
 
