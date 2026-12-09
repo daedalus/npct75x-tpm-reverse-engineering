@@ -2290,3 +2290,59 @@ state — mode-setter vs sequence-pair; (b) `0x01` then full baseline compare
 commands *while* in the post-`0x02` state (e.g., whether `204`/`216` answer
 differently before the transport dies, or whether SPDM framing is accepted) —
 requires capturing state between `0x02` and wedge, likely same-session.
+
+## 10.52 Wedge recovery codified in `tpm_re` (2026-12-09)
+
+**Request.** The S3 suspend/resume recovery proven in Nov (§10.15) and again
+during the §10.51 `214` sweep was promoted from the standalone
+`tools/tpm_recover.py` script into the `tpm_re` package, hardened with the
+lessons of those live uses, and documented in the new repo-root `AGENTS.md`
+(which now carries the TPM-safety hard rules and this runbook — agents must
+read it before any live probe).
+
+**Implementation (`tpm_re/recover.py`, entry `python3 -m tpm_re recover`;
+`tools/tpm_recover.py` is now a thin shim preserving the historical
+invocation):**
+
+1. Probe the three read-only baseline commands (`0x20000204`, `0x20000213`,
+   `0x20000216`) and compare with this unit's healthy values; if healthy and
+   not `--force`, do nothing. `--check-only` needs no root and never suspends.
+   Any transport error (`EINVAL`/`EPIPE`/timeout) counts as wedged.
+2. Preconditions, checked before any suspend: `MSFT0101:00` still bound under
+   `/sys/bus/platform/drivers/tpm_tis/` (unbound ⇒ S3 cannot help — the first
+   Nov incident's failure mode, refused early); `mem` supported in
+   `/sys/power/state`; RTC wakealarm present; and **`deep` is the selected
+   `/sys/power/mem_sleep` mode** — shallow `s2idle` resume was never proven
+   to power-cycle the TPM interface, so the tool refuses shallow by default
+   (`--allow-shallow` overrides at the operator's risk, `--dry-run` prints
+   the plan without suspending).
+3. Arm and verify the RTC wakealarm (default +30 s; the pre-existing script
+   used 120 s — 30 s proved ample on 2026-12-09 and shortens the outage),
+   suspend to RAM, and on resume **poll** the baseline probe (fresh transport
+   per attempt, 60 s deadline) instead of a single shot — the device may need
+   a moment to rebind after resume.
+4. Structured JSON report (`--json`): `healthy_before`, `action`
+   (`none`/`check-only`/`dry-run`/`suspend`), `recovered`, observations,
+   attempt count, exit code (0 recovered/healthy, 1 still wedged or check
+   failed, 2 needs root).
+
+Explicitly never done by the tool (unchanged prohibitions): FUM
+erase/write/commit, `0x2000012f`/`0x20000211`, DevCap replay, PPI requests
+(`transition_action` is Reboot; guessing can select TPM Clear), reboot,
+module reload, `/dev/mem` pokes.
+
+**Validation.** `tests/test_tpm_recover.py` (15 tests: baseline probe,
+mismatch/error classification, alarm set/verify, args defaults, deep/shallow
+precondition, unbound-device refusal, resume polling, orchestration) — all
+passing; full suite green. Live `--check-only` verified on all three entry
+points (package CLI human + JSON, tools shim) against the healthy TPM —
+identical `213`/`204`/`216` baseline, no suspend triggered. The full
+suspend path was not re-exercised for this change (it is the procedure
+already proven in §10.15/§10.51; re-running it on a healthy TPM would need
+`--force`).
+
+**Baseline bytes note.** The `BASELINE` table in `recover.py` encodes this
+unit's healthy responses (213 `...aaaa`, 204 `0200001a`, 216 empty). On a
+differently-configured NPCT75x only responsiveness (`rc=0x000`), not the
+exact `213` payload, should be treated as the health signal — the mismatch
+path is a heuristic, and a healthy-but-different unit will report wedged.
