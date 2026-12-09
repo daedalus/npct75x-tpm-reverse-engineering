@@ -410,9 +410,46 @@ static int crb_send(struct tpm_chip *chip, u8 *buf, size_t len)
 		return -E2BIG;
 	}
 
-	/* Seems to be necessary for every command */
-	if (priv->sm == ACPI_TPM2_COMMAND_BUFFER_WITH_PLUTON)
+	/*
+	 * NPCT75x patch (tpm_crbmm): for MEMORY_MAPPED, issue CMD_READY
+	 * before every invoke (stock does this only for Pluton, despite
+	 * the comment). Live evidence (§10.57/§10.58): bootstrap's first
+	 * GetCapability after SelfTest times out at the 750 ms
+	 * TPM_MEDIUM budget while pre-SelfTest invokes take ~1 ms --
+	 * SelfTest appears to leave this firmware needing a fresh
+	 * CMD_READY (and/or extra settle time, hence the duration bump
+	 * below). Slow/failed CMD_READY is logged for attribution;
+	 * failure is tolerated (invoke proceeds) except on Pluton,
+	 * where stock behaviour is preserved.
+	 */
+	if (priv->sm == ACPI_TPM2_COMMAND_BUFFER_WITH_PLUTON) {
 		__crb_cmd_ready(&chip->dev, priv);
+	} else if (priv->sm == ACPI_TPM2_MEMORY_MAPPED) {
+		ktime_t t0 = ktime_get();
+		s64 ms;
+
+		rc = __crb_cmd_ready(&chip->dev, priv);
+		ms = ktime_ms_delta(ktime_get(), t0);
+		if (rc || ms > 20)
+			dev_info(&chip->dev,
+				 "crb_send cmd_ready: rc=%d elapsed=%lldms cc=%#x\n",
+				 rc, ms,
+				 len >= 10 ?
+				 be32_to_cpup((__be32 *)(buf + 6)) : 0);
+		rc = 0;
+	}
+
+	/*
+	 * NPCT75x patch (tpm_crbmm): the first GetCapability after
+	 * SelfTest exceeds the 750 ms TPM_MEDIUM budget on this firmware
+	 * (steady-state invokes take ~1 ms, §10.58). tpm_try_transmit
+	 * computes its poll duration after send() returns, so raising
+	 * it here applies to the in-flight command. GetCapability only;
+	 * other classes keep spec budgets.
+	 */
+	if (priv->sm == ACPI_TPM2_MEMORY_MAPPED && len >= 10 &&
+	    be32_to_cpup((__be32 *)(buf + 6)) == TPM2_CC_GET_CAPABILITY)
+		chip->duration[TPM_MEDIUM] = msecs_to_jiffies(15000);
 
 	memcpy_toio(priv->cmd, buf, len);
 

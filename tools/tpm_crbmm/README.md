@@ -1,11 +1,11 @@
 # tpm_crbmm — patched `tpm_crb` for MEMORY_MAPPED NPCT75x in CRB mode
 
 Out-of-tree build of Debian `linux-6.12.118` `drivers/char/tpm/tpm_crb.c`
-(+ its in-tree `tpm.h`) with three patches so the kernel CRB driver can
-take over this machine's NPCT75x (`MSFT0101:00`, ACPI start method 6
-MEMORY_MAPPED, `control_address = 0`) **while the chip's INTF_ID actually
-selects CRB** (`214` selector `0x02`, §10.53). Developed and live-tested
-2026-12-09 (§10.57); findings there are authoritative.
+(+ its in-tree `tpm.h`) with a few contained patches so the kernel CRB
+driver can take over this machine's NPCT75x (`MSFT0101:00`, ACPI start
+method 6 MEMORY_MAPPED, `control_address = 0`) **while the chip's INTF_ID
+actually selects CRB** (`214` selector `0x02`, §10.53). Developed and
+live-tested 2026-12-09 (§10.57–§10.59); findings there are authoritative.
 
 ## Why stock `tpm_crb` cannot do this
 
@@ -31,6 +31,10 @@ selects CRB** (`214` selector `0x02`, §10.53). Developed and live-tested
      ACPI device only when CRB is already selected.
 3. **Distinct driver name** `tpm_crbmm` (the stock `tpm_crb` ACPI driver
    is builtin/registered; same name would collide).
+4. **v3 (`crb_send()`, §10.59):** on the MEMORY_MAPPED path, issue
+   CMD_READY before every invoke (stock does this only for Pluton) and
+   raise the GetCapability poll budget to 15 s. Fixes the post-SelfTest
+   bootstrap timeout (see Live results).
 
 Buffer descriptors are *read* from the chip (firmware/BIOS programmed
 `cmd_pa = rsp_pa = 0xFED40080`, size `0x800`) and mapped as MMIO — exactly
@@ -48,20 +52,33 @@ make -C tools/tpm_crbmm                              # KDIR overridable
 Sources are Debian 6.12.118 (`apt-get source linux`); do not build against
 upstream-master `tpm_crb.c` (post-6.12 APIs differ; modpost will fail).
 
-## Live test result (§10.57, 2026-12-09)
+## Live test results (§10.57/§10.58/§10.59, 2026-12-09)
 
 Sequence: `214/0x02` → unbind `tpm_tis` → `insmod tpm_crbmm.ko` → tests →
 `rmmod` → `214/0x01` via raw-MMIO loc0 → rebind `tpm_tis`.
 
-- Probe passed the INTF_ID gate (`INTF_ID=0x1027911`), mapped CRB, and
-  registered `/dev/tpm1` (no `tpmrm` — bootstrap failure skipped RM setup).
-- **Bootstrap caveat:** the first core command (`tpm2_get_timeouts`'s
-  GetCapability) timed out at ~750 ms → core flagged "TPM in field failure
-  mode" and disabled hwrng. Subsequent commands through the same driver
-  worked perfectly: `tpm2_getcap properties-fixed` (full NTC/NPCT75x
-  properties) and vendor `213`/`204`/`216` all returned exact baselines.
-  The 750 ms first-command timeout appears to be a cold-CRB-invoke latency
-  issue, not a mapping/protocol error.
+- Probe passed the INTF_ID gate (`INTF_ID=0x1027911`) and mapped CRB in
+  every round.
+- **v1/v2 bootstrap caveat (fixed in v3):** SelfTest succeeded, but the
+  next bootstrap command — `tpm2_get_cc_attrs_tbl`'s GetCapability
+  (750 ms TPM_MEDIUM budget) — timed out → core flagged "TPM in field
+  failure mode", no `tpmrm` node. Subsequent commands through the same
+  driver worked perfectly (full properties, vendor `213`/`204`/`216`
+  exact; steady-state paged GetCapability 26 ms). A warm-up variant
+  (v2, sacrificial pre-bootstrap invokes at ~1 ms each) did **not** help
+  — the slow invoke is specifically the first one *after SelfTest*
+  (§10.58). ("Disabling hwrng" in dmesg is the unrelated upstream AMD
+  quirk.)
+- **v3 (current source, §10.59):** `crb_send()` now issues CMD_READY
+  before every invoke on the MEMORY_MAPPED path (timing-logged when
+  slow; failures tolerated) and raises the GetCapability poll budget
+  to 15 s. Bootstrap is now completely clean: no timeout, no
+  field-failure flag, no slow CMD_READY logs (all ≤20 ms; whole probe
+  ~8 ms), `/dev/tpm1` **and** `/dev/tpmrm1` registered, and
+  GetCapability + vendor baselines exact through the resource manager.
+  The CMD_READY *write* evidently re-arms the firmware after SelfTest
+  (the poll itself returns immediately), so the budget bump is likely
+  belt-and-braces — both are retained.
 - After `rmmod` + switchback + `tpm_tis` rebind, the chip may renumber to
   `/dev/tpm1` + `/dev/tpmrm1` (see §10.57; `tpm_re` transport now falls
   back to globbing `tpmrm[0-9]*`).
