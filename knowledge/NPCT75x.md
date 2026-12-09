@@ -3521,4 +3521,15 @@ either way about what was selected inside setup. Either way, per
 §10.72 the DXE platform-auth installation at POST is the expected
 steady state, and the FUM gate verdicts are unaffected.
 
+**Correction (§10.73, 2026-12-09): user reports a TPM Clear was
+performed in BIOS setup during this visit.** The identical post-boot
+NV surface (same three indices, names, sizes) therefore indicates
+DXE re-created the platform NV definitions during POST after the
+clear (NV Name hashes the definition, not the contents), rather
+than the clear having had no effect. Platform authValue state after
+BIOS clear + DXE re-provisioning was not probed (§10.73 sent no
+auth-bearing command); the steady-state expectation per
+§10.46/§10.72 is that DXE re-installs its derived platform auth at
+POST.
+
 
