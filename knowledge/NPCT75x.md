@@ -3876,3 +3876,75 @@ Other key/scheme variants remain untested. (3) Raw HMAC-session
 object creation is fully operational here, which also reopens nothing
 for the firmware-dump objective: the vendor command set still
 contains no readback primitive (§§10.46/10.64).
+
+## 10.78 SPDM framing probe: raw `0x8101` FIFO packets rejected BAD_TAG; `216` is not an SPDM mailbox (2026-12-09)
+
+**Question (reopened from §10.51(c), dropped when `214/0x02` proved to
+be CRB).** `Cfg_H=0xf0` has the SPDM-enable bit clear (§10.1), yet SPDM
+was only ever inventoried from public code and dismissed as "wraps the
+same commands" (§10.6). wolfSPDM's TIS transport
+(`opencode/wolftpm/src/tpm2_spdm.c`, `wolfTPM2_SPDM_TisIoCb`) sends raw
+TCG-binding packets through the FIFO: 16-byte header `tag(0x8101 clear)
+| size | connectionHandle | fips | reserved` (BE) + SPDM message.
+Tested read-only, clear messages only (no GIVE_PUB/SPDMONLY/PSK/secured):
+`GET_VERSION` (SPDM 1.2) and `VENDOR_DEFINED("GET_STS_", 4x00)` per
+`spdm_nuvoton.c`, via `/dev/tpm0` with abrmd stopped
+(`/tmp/opencode/spdm_probe.py`).
+
+**Result: rejected.** Both packets answered in ~3 ms with a well-formed
+TPM error packet `8001 size=10 rc=0x1e` (`BAD_TAG`). The write itself
+succeeded and a response packet was returned, i.e. this is a
+chip-generated rejection on the kernel-chardev path (the kernel returns
+`-EINVAL` at write for locally rejected input; it does not fabricate
+TPM response packets), not a local validation failure.
+
+**Mailbox variant also rejected.** Bare `0x20000216` control: `rc=0x000`,
+empty (baseline behaviour). `216` with the TCG-framed GET_VERSION (or
+raw SPDM bytes) as parameters: `rc=0x95 SIZE` in both shapes
+(`/tmp/opencode/spdm216_probe.py`). `216` is a no-parameter query, not
+an SPDM transport mailbox on this firmware.
+
+**Caveats / still open.** `connectionHandle=0` and version bytes
+`0x12/0x13` were used as in wolfSPDM's clear flow; a raw-MMIO FIFO send
+(bypassing the kernel chardev entirely, via tpmmmio) was not tested and
+remains the definitive discriminator. SPDM on this LPC SKU may simply
+be binding-defined only for the SPI/I2C transport variants (wolfSPDM's
+tested Nuvoton boards are SPI daughterboards), with the `Cfg_H` enable
+bit gating a responder this LPC build does not attach to its FIFO
+parser. Either way: no SPDM surface is reachable on this unit as
+probed, and §10.51(c) is closed on the kernel path. Post-probe
+baseline byte-identical, abrmd restarted, no wedge.
+
+**Outside-box avenues that remain (ranked, none yet pursued):**
+1. *DPA/EM on the FUM AES-CTR decrypt.* Published FUM payloads must
+   decrypt on any NPCT75x that installs them, so the AES key is
+   family-global, not per-chip (§10.8). Chunk IVs are known, making
+   AES-CTR keystream generation a textbook CPA target during a
+   legitimate signed update (LPC traffic gives the trace sync). Needs
+   probe hardware + an authorized update run; payoff is universal
+   payload decryption, including the 7.2.2.0 image already on disk.
+2. *LPC tap during a post-Clear POST.* DXE's `HierarchyChangeAuth`
+   sends the fresh random platform authValue in cleartext over LPC
+   inside an empty-PW-session command (§10.76). Capturing it would
+   open FUM setup — the one TPM state never observed live (vendor
+   props/`213`/`214`/SPDM behaviour inside update mode is unknown).
+   Auth alone still yields no readback (§10.64), but it is also the
+   sync trigger avenue 1 needs.
+3. *hashAlg bug-class sweep beyond Sign.* `TPM2_Sign` validated the
+   scheme hashAlg incl. `0xFFFF` (§10.77), but sibling commands taking
+   a bare `hashAlg` (`TPM2_HMAC`, `TPM2_Hash`) were never probed. The
+   CVE-2025-2884 pattern is exactly an unchecked alg-to-digest-size
+   lookup. Wedge risk: needs explicit per-action go.
+4. *MMIO beyond `0x5000`.* The one variant §10.70 explicitly left
+   untested; read-only once `tpmmmio`'s mapping length is raised.
+5. *Differential fuzzing vs the IBM simulator* using the now-working
+   raw HMAC machinery (§10.77): parser deviations from reference are
+   where this firmware's nonstandard choices (descending handles)
+   already showed up once.
+6. *`ctrl_cancel` as a glitch primitive* during decrypt-shaped
+   commands (Import/ActivateCredential), where cancel was never
+   targeted — only keygen (§10.77).
+7. *GetTestResult blob differential* (§10.7): 44 small u32s
+   (`0x29`–`0x34`) plus a tail; sampling before/after operations is
+   read-only and could reveal whether it is a static test record or a
+   moving internal counter channel.
