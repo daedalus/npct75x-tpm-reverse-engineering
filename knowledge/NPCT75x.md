@@ -2913,3 +2913,54 @@ only cosmetic: whether the 15 s bump is ever needed (probably not,
 given ~1 ms invokes), and Windows' MEMORY_MAPPED handling (offline
 inaccessible). A reboot would be the next full-cycle test (stock
 `provider` boot numbering + selector/lock reset), not a CRB question.
+
+## 10.60 Gate protection is by resource claim first; S3 leaves CRB driver stale-bound but harmless (2026-12-09)
+
+**Authorization.** Exact round-7 sequence approved: (A0) insmod v3 in
+TIS mode + rmmod; (A) `tpmmmio`/abrmd-stop/dump/baseline; (B) one
+`214/0x02`; (C) unbind `tpm_tis`; (D) insmod v3 + sanity; (E) deliberate
+manual S3 (RTC wakealarm + `echo mem`) with driver bound, post-resume
+dump + one timed read-only attempt; (F) cleanup with switchback only if
+INTF_ID still selected CRB. Fallbacks unused; worst case (rmmod wedge →
+reboot) did not materialize.
+
+**A0 gate test — resource claim fires first.** With `tpm_tis` bound,
+`insmod tpm_crbmm3.ko` failed probe with
+`error -EBUSY: can't request region for resource [mem 0xfed40000-0xfed44fff]`
+(`devm_ioremap_resource` in `crb_map_res`): the platform driver already
+owns the MMIO region, so probe dies *before* the INTF_ID gate is
+reached. `tpm_tis` was untouched, baseline healthy. So TIS-mode safety
+is doubly protected — resource claim in the normal bound case, INTF_ID
+gate when the resource is free but the chip still selects TIS (tis
+unbound, no `214/0x02` yet). The gate's refusal line itself remains
+unexercised live; exercising it needs an unbind-without-switch cycle
+(noted as possible future micro-test, not done here). This refines
+§10.57's "inspected-not-tested" gate row.
+
+**S3 with CRB driver bound — TPM resets to TIS, driver goes stale,
+nothing hangs.** Suspend (`tpm_pm_suspend` → `TPM2_Shutdown(SU_STATE)`
+via CRB) completed without errors. On resume (deep S3, early wake):
+`INTF_ID=0x00086100` — selector 0, **lock 1**: the TPM reset to its
+boot personality (§10.56) despite the OS having a CRB driver bound;
+BIOS does **not** restore CRB selection. Core `tpm_pm_resume()` is a
+no-op ("BIOS already restored the TPM state"), so `tpm_crbmm` stayed
+bound expecting CRB. The first post-resume RM command failed fast and
+bounded: `__crb_request_locality` polls `loc_state` for mask `0x82`
+(valid|assigned) which never matches TIS ACCESS semantics
+(`0xffffffa1`) → two 200 ms `requestAccess timed out` warns, userspace
+error in 0.4 s, no hang. The only write issued was `loc_ctrl`
+REQUEST_ACCESS at +0x08 (overlapping TIS locality-request — benign;
+nothing downstream was reached). Cleanup: `rmmod` clean (bounded
+polls), `tpm_tis` rebind immediate, baseline byte-identical, numbering
+`tpm1`/`tpmrm1`, `abrmd` active. No `214/0x01` needed post-S3 (already
+TIS) — the authorized branch logic worked as designed.
+
+**Operational conclusion.** Leaving `tpm_crbmm` loaded across S3 is
+safe (no hang, no corruption) but useless: after any S3 the chip is
+back in TIS+lock1 and the CRB driver is stale-bound until removed.
+Practical flow: post-S3 either reboot (stock tis + numbering 0) or
+`rmmod tpm_crbmm` + rebind `tpm_tis`; to use CRB again after S3 you
+must re-switch (`214/0x02`) and re-insmod. A productionized driver
+would need a custom PM-resume that detects the selector flip and
+fails the chip gracefully — out of scope for this lab driver, recorded
+here as the known limitation.
