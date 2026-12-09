@@ -4,9 +4,28 @@
 
 The toolkit was written while reverse engineering the discrete TPM in a Lenovo ThinkCentre M75q Gen 2 (Nuvoton **NPCT75x**, firmware **7.2**). The observed facts and the open questions live in [`knowledge/NPCT75x.md`](knowledge/NPCT75x.md).
 
-## Current status (2026-11-23)
+## Current status (2026-12-09)
 
-* Offline suite: **119 tests pass** (`python3 -m pytest tests/ -q`).
+* Offline suite: **117 passed, 2 skipped** (`python3 -m pytest -q`).
+* **TPM access verified healthy in the 2026-12-04 boot** — no reboot,
+  reload or rearm was needed (§10.45). Read-only dossier completes with an
+  empty error map: identity, caps, PCRs (PCR0 matches the §3 baseline),
+  NV indices and EK certs all read; `LOCKOUT_COUNTER = 0`; clocks advance.
+* **Vendor props characterised** (§10.43–10.44): prop0 = `0`; prop1 =
+  GetTestResult counter (climbs in +2 bursts, equals the u16 at blob
+  offset 13); prop2 = `0x00006060`, static across ~49 resets (was
+  `0x4BF0` before the November wedge recovery; meaning still unknown).
+* **Complete host-side firmware inventory** (§10.46): encrypted update
+  payloads extracted and SHA-256-verified for **7.2.0.2** (241,302 B),
+  **7.2.2.0** (232,840 B — this chip's version: FV1 `0x00070002` + FV2
+  `0x00020000`) and **7.2.5.1** (232,840 B, from the lvfs capsule).
+  On-chip read-back remains impossible by design: no read-back command,
+  AES-CTR payloads with a chip-internal key, no debug port.
+* **SPI/I²C/JTAG internal commands: none exist** (§10.47). SPI slave =
+  standardised PTP/TIS, I²C slave = 5-register TIS emulation, JTAG has
+  no pins on the 32-pin package (CC ST + FIPS port tables agree). This
+  unit is LPC-attached, so the slave interfaces aren't host-visible
+  anyway.
 * NV `0x01802006` auth is **statically derived and live-confirmed**:
   `SHA256(UTF-16LE("NovemberRain") + 0000)` = `4a2a5d84…df`. See
   [`tpm_re/nvauth.py`](tpm_re/nvauth.py). `NV_Read` with this auth returns 16
@@ -63,7 +82,13 @@ The toolkit was written while reverse engineering the discrete TPM in a Lenovo T
   257-command vendor replay script; `0x20000200/201/202/203` are
   setup/erase/write/commit, and the 252 `0x20000202` chunks yield the
   **232,840-byte NPCT75x 7.2.2.0 firmware stream** (SHA-256 `6659e5c5…2ca16`).
-  See `knowledge/NPCT75x.md` §7.2–7.4.
+  See `knowledge/NPCT75x.md` §7.2–7.4. The same extraction was later
+  completed for 7.2.0.2 and for 7.2.5.1 from the lvfs capsule (§10.46);
+  all three payloads are AES-CTR encrypted with no plaintext copy in any
+  OEM package (HP 7.2.2.0 is byte-identical to Lenovo's, §10.14). This
+  chip's 7.2.2.0 is the fixed build for CVE-2020-25082 (ECDSA timing
+  side-channel in 7.2.x < 7.2.2.0), so the ECC key-extraction advisory
+  does not apply to this unit.
 * Each chunk frames a 16-byte IV/nonce, a big-endian `u32` length and a 10-byte
   trailer; 225,280 bytes of actual firmware remain — exactly the erase range.
   Known-plaintext/XOR/ECB/AES key search and CCM/GCM tag verification all
@@ -92,8 +117,11 @@ The toolkit was written while reverse engineering the discrete TPM in a Lenovo T
 * The TPM cannot be reconfigured from the host into a JTAG/SPI/I²C debug
   port: the certified part defines no maintenance interface, NPCT75x GPIOs
   are output-only, and SPDM only encrypts the same TIS traffic. §10.6 has the
-  source cross-references. A read-only `TPM2_GetTestResult` probe returned a
-  225-byte diagnostic record, not a memory dump (§10.7).
+  source cross-references; §10.47 closes the related question — no
+  undocumented SPI/I²C "internal commands" exist either (standardised
+  PTP/TIS register spaces only), and JTAG has no package pins at all. A
+  read-only `TPM2_GetTestResult` probe returned a 225-byte diagnostic
+  record, not a memory dump (§10.7).
 * A second Lenovo Nuvoton package (`nuvoton_tpm_fw_update.zip`) yielded a
   7.2.0.2 DevCap with 266 commands and a 241,302-byte stream (pure ciphertext
   233,472 bytes). Cross-version comparison found 0 shared nonces, 0 identical
@@ -358,14 +386,14 @@ described above. The retained `opencode/` directory is scratch evidence, not
 tooling. Scripts deliberately **not** ported include `sel_sweep.py` (its
 1-byte selector sweep wedged the TPM — §10.15), `read_sweep.py`, and the
 `append_hyp*.py` / `update_hyp5.py` HYPOTHESES.csv mutators (that file is an
-append-only 177-row audit trail). `tools/fum_probe.py` is the only live FUM
+append-only audit trail; append via the `csv` module, never rewrite). `tools/fum_probe.py` is the only live FUM
 tool.
 
 ## Roadmap
 
 1. Acquire the Lenovo BIOS/EC update for this machine (`tpm-re fetch`), scan it for the FMP capsule (`tpm-re fmp` / `tpm-re carve`), extract the NPCT75x firmware payload, and analyse it with REA, an external tool that is not part of this repository (`inspect_firmware_regions`, `inspect_binary_layout`).
 2. ~~Characterise the vendor surface.~~ Done: properties `0x0..0x2` and the nine vendor codes `0x20000200..0x20000216` are enumerated; `0x20000213` is sourced from wolfTPM as `NTC2_GetConfig`, and no command reads firmware (§4.2 and §9 of the knowledge file).
-3. Optional hardware path: a physical chip programmer, vendor JTAG port or fault-injection setup. SPI/I²C bus capture only observes commands and cannot read the on-chip flash; no such hardware is currently available.
+3. Optional hardware path: a physical chip programmer (chip-off internal-flash read) or fault-injection setup. SPI/I²C bus capture only observes commands and cannot read the on-chip flash; there is no vendor JTAG port to use (§10.47). No such hardware is currently available.
 4. ~~Cross-vendor firmware packages.~~ HP SoftPaq SP111032 ships the same 7.2.2.0 payload with byte-identical ciphertext, IVs and signatures; global Nuvoton encryption is confirmed (§10.14 of the knowledge file). `TPM2_GetTestResult` and the CC targets yield no key material.
 
 ## Field notes
@@ -374,12 +402,13 @@ See [`knowledge/NPCT75x.md`](knowledge/NPCT75x.md) for detailed observations.
 
 ## Open issues
 
-1. What do vendor properties `0x0..0x2` mean?
-2. What do vendor commands `0x20000200..0x20000216` do? Which are read-only?
-3. Where does the TPM get its firmware? Candidate: the ThinkCentre M75q Gen 2 Flash BIOS Update (`ds547344`, BIOS `M47KT33A`). Support page blocks plain fetches; a direct `download.lenovo.com` URL needs verification.
+1. ~~What do vendor properties `0x0..0x2` mean?~~ Mostly answered (§10.43–10.44): prop1 is the GetTestResult counter; prop2 (`0x6060`) is static with unknown meaning; prop0 reads 0.
+2. ~~What do vendor commands `0x20000200..0x20000216` do?~~ Characterised (§9, §10.47): setup/erase/write/commit + `NTC2_PreConfig`/`GetConfig` + two short undocumented queries (`0x204`, `0x214`, `0x216`) whose exact semantics remain unknown — **never send them experimentally** (`0x202` short-params and the `0x214` selector sweep each wedged the chip).
+3. Where does the TPM get its firmware? Candidate: the ThinkCentre M75q Gen 2 Flash BIOS Update (`ds547344`, BIOS `M47KT33A`). Support page blocks plain fetches; a direct `download.lenovo.com` URL needs verification. (The firmware images themselves are fully inventoried host-side, §10.46; this is about the BIOS-side delivery path.)
 4. Why is the BIOS measurement log empty?
-5. Does `FIRMWARE_VERSION_2` combine with version 1 into a four-part version?
+5. ~~Does `FIRMWARE_VERSION_2` combine with version 1 into a four-part version?~~ Yes (§10.46): FV1 `0x00070002` + FV2 `0x00020000` = **7.2.2.0**, matching the extracted package image.
+6. What is the PLATFORM authValue? Runtime-only Boot Services record for `f5b640aa…`; absent from NVAR/efivars/AIP/SPI dump (§9.21, §10.38–10.39). The policy route is closed (`AUTH_UNAVAILABLE` vs `BAD_AUTH`).
 
 ---
 
-*Last updated: 2026-11-20*
+*Last updated: 2026-12-09*
