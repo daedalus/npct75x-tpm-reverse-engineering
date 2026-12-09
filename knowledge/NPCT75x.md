@@ -2442,3 +2442,67 @@ appears through either interface.
 CRB loc0 — test **first**, skip loc4 CRB entirely; (b) properly-formed
 GetCapability via CRB; (c) `214/0x01` send from healthy TIS then `INTF_ID`
 read (expect no change) as a cheap selector-semantics confirmation.
+
+## 10.54 `0xFED40080` in DXE/firmware — AMI CRB send routine (2026-12-09)
+
+**Request.** Locate the CRB buffer physical address `0xFED40080` (§10.53)
+in DXE drivers and firmware images. Byte-pattern scan (LE/BE dword + ASCII)
+over: package ROM FV trees (`seg_extract/` FV2_main incl. module `111028`,
+FV6_2mb), this machine's main FV carved from `spi_dump.bin` @`0x6F3000`
+(7,327,744 B; binwalk: 28 files, ~106 MB), `out/firmware/`, Nuvoton/Infineon
+DevCap packages, HP tools, installer EXE. 105 raw hits; all `FED40080` hits
+disassembled with capstone (`tools/fw_fed40080_scan.py` preserves the scan).
+
+**Exact `0xFED40080` dword — only in AMI's TPM platform driver.** Four hits in
+the package BIOS and the same code in this machine's BIOS:
+
+| module | arch | hits (file offset) |
+| --- | --- | --- |
+| `F2648` (package FV2_main, DXE) | x86-64 | `0x3ee9b`, `0x3eeb3` |
+| `2100` (package FV6_2mb blob, PEI) | x86-32 | `0x93243`, `0x93257` |
+| `F24A8` (M47KT33A main FV, DXE) | x86-64 | `0x3ee1e`, `0x3ee36` |
+
+Disassembly (identical logic in all three) — a CRB send routine:
+
+```
+base = 0xFED40000
+if (probe(base) != 2) bail                    # probe: INTF_ID@+0x30, bit14 CRB-cap -> 2
+[base+0x08] = 1                               # loc_ctrl REQUEST_ACCESS, poll loc_state
+[base+0x40] = 1                               # ctrl_req CMD_READY, poll clear
+if ([base+0x5c] == 0) {                       # only if cmd_pa unset:
+    [base+0x5c] = 0xFED40080                  # ctrl_cmd_pa_lo
+    [base+0x58] = 0x500                       # ctrl_cmd_size
+    [base+0x68] = 0xFED40080                  # ctrl_rsp_pa_lo
+    [base+0x64] = 0x500                       # ctrl_rsp_size
+}
+copy command to [*((u32*)base+0x5c)] buffer; ...poll...
+[base+0x4c] = 1                               # ctrl_start INVOKE
+```
+
+Module identity: AMI **`Tpm20PlatformDxe`** (UTF-16 UI strings in `F24A8`;
+`PSP.Ftpm.*` debug strings in both builds; `F24A8` and `F2648` are the same
+size, 278,544 B, different builds/hashes) — AMI's unified discrete-TPM /
+AMD-PSP-fTPM DXE driver carrying both TIS and CRB paths, with a 32-bit PEI
+twin in FV6. The descriptor programming is **conditional** (`cmd_pa == 0`
+gate) and uses size `0x500` — note the chip's own reset defaults read in
+§10.53 (no driver init in that OS-runtime state) were `0x800`.
+
+**`0xFED40000` base references (code-confirmed):** AMI FMP drivers
+`111028`/`110E58` (DID_VID reads at `+0xf00`); Nuvoton DevCap EFI driver in
+the DevCap packages (stores base to a global); Infineon DevCap BIN
+(`mov edi, 0xFED40000` ×2); HP `TPMConfig.exe` (`cmp esi, 0xFED40000`).
+Remaining hits (BIOS installer EXE, HP `TPMConfig64.exe` resource data) are
+data-table byte patterns, not identified code references. **No `FED40080`
+anywhere else** — none in NPCT75x firmware payloads, DevCap scripts (beyond
+the embedded DXE driver's base reference), or the AMI FMP driver; no BE or
+ASCII occurrences anywhere.
+
+**Significance.** The BIOS ships a working CRB driver (PEI + DXE) for the
+`FED40000` window that selects CRB when `INTF_ID` reports CRB-capable — the
+firmware-side counterpart of the §10.53 hardware switch, and independent
+confirmation that the CRB buffer at `FED40080` is a designed platform
+interface, not an accident. Caveat: the same module serves discrete TPM and
+PSP fTPM personalities; on this machine (dTPM present, ACPI start method =
+TIS) there is no evidence the CRB personality ever runs for the NPCT75x at
+boot — the `214/0x02` switch at OS runtime (§10.53) is reachable only via
+the vendor command, with BIOS DXE not involved.
