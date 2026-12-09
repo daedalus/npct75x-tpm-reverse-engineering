@@ -1160,6 +1160,12 @@ experiments used CC `0x20000200` (setup) or the read-only vendor commands.
   tools report `EPERM` reading the response header. Restarting `tpm2-abrmd`
   did not help.
 
+  **Correction (§10.51, 2026-12-09):** the culprit was selector `0x02` — the
+  second selector tried — not a mid-sweep value; the 9,165-byte log was ~256
+  failure lines (post-wedge sends into an already-broken stdout pipe), which
+  misled the "roughly halfway" estimate. And "one byte → `COMMAND_CODE`"
+  holds for 254 of 256 selectors; `0x01` and `0x02` return success (empty).
+
 This is the same wedge signature as §6.1. No reboot or power cycle was
 attempted in this phase (no authorization). The previous incident recovered
 only through **external hardware restoration** — warm reboot and cold power
@@ -2170,8 +2176,10 @@ Key semantics:
 - `211 = PreConfig`: writes `CFG_STRUCT` (needs `TPM_RH_PLATFORM` auth per
   wolfTPM `tpm2.c:6857`), state-changing but grants config.
 - `213 = GetConfig`: read-only, returns the 18-byte `CFG_STRUCT`.
-- `214` = 1-byte selector sweep (blindly wedged the chip; true semantics unknown —
-  still being swept across all binaries/scripts/public sources).
+- `214` = 1-byte selector dispatch; selector map completed 2026-12-09 (§10.51):
+  only selectors `0x01`/`0x02` are valid (both silent success); `0x02` wedges
+  command processing until reset. Semantics of the two valid selectors remain
+  hypotheses (§10.51).
 - `216` = empty (in CAP_COMMANDS list only, not live because hidden once locked).
 
 `0x20000212` is **not** in the initial advertised `CAP_COMMANDS` (the nine
@@ -2199,3 +2207,86 @@ physical/internal-flash extraction (chip-off/in-circuit), user-provided hardware
 access only. See §10.46.
 
 This concludes §10.48 and §10.49.
+
+## 10.51 `0x20000214` selector map completed — two valid selectors (2026-12-09)
+
+**Authorization.** The user authorized a full careful live sweep of
+`0x20000214` selector bytes (after the offline gap-code sweep found no other
+candidate). Follow-up characterization sends (e.g., `0x02`-alone-from-clean-state,
+`0x01` effect probe) were proposed but not authorized (question unanswered) and
+were **not** performed; everything below the "Open" list is therefore sweep
+evidence only, with semantics explicitly labeled hypotheses.
+
+**Method.** Sequential selectors `0x00`–`0xFF`, one byte each
+(`send_vendor(0x20000214, params=bytes([v]))`). Every result was appended to a
+log file and `fsync`ed immediately (no stdout pipes — the Nov failure mode).
+After every selector, a health check (`0x20000213`, compared byte-for-byte to
+the pre-sweep baseline `ffffa700fbff7ffffbfffffffbf0ffffaaaa`) gated progress;
+first failure stopped the run with the culprit marked. On the wedge: S3
+suspend/resume (RTC wakealarm +15 s, `echo mem > /sys/power/state`, deep),
+baseline re-verified, sweep resumed skipping the culprit.
+
+**Results (complete 256-selector map).**
+
+| selector | response | note |
+| --- | --- | --- |
+| `0x00` | `rc=0x143`, empty | `COMMAND_CODE`-class rejection |
+| `0x01` | `rc=0x000`, empty | **valid**; TPM stays healthy (`213` unchanged) |
+| `0x02` | `rc=0x000`, empty | **valid**; command processing then dies (below) |
+| `0x03`–`0xFF` (253 values) | `rc=0x143`, empty | rejected |
+
+255 of 256 post-selector health checks passed; the only failure was after
+`0x02`. Parameter framing (from §10.15, unchanged): bare `214` →
+`INSUFFICIENT (parameter 1)`; ≥2 param bytes → `SIZE`. So the firmware has a
+real `214` handler that size-validates exactly 1 parameter byte, then
+dispatches on it — 254 arms of the dispatch return `COMMAND_CODE`, two arms
+return silent success.
+
+**The `0x02` wedge.** Immediately after `0x02`'s success response, the next
+`213` health check raised `BrokenPipeError` (EPIPE) on write; a fresh process
+opening `/dev/tpmrm0` got the same EPIPE — the failure is at the device level,
+not per-fd. (Nov's signature was `EINVAL` on writes; different errno, same
+class — plausibly abrmd/kernel-state differences; not pursued.) S3
+suspend/resume fully recovered the chip: post-recovery baseline byte-identical
+(`213 ...aaaa`, `204` `0200001a`, `216` empty, prop0 `0`, prop2 `0x6060`;
+prop1 ticked +2 across the suspend, its known behavior). **The `0x02` effect
+is volatile** — no persistent change survived reset. The remaining
+`0x03`–`0xFF` sweep then completed cleanly (exit 0), and the final baseline
+was again identical to pre-sweep.
+
+**Corrections to §10.15** (also noted inline there): (1) "one byte →
+`COMMAND_CODE`" is true for 254/256 selectors — `0x01`/`0x02` return
+`rc=0x000`, empty. (2) "Roughly halfway" was wrong: the wedge was at `0x02`,
+the second selector; the 9,165-byte Nov log was ~256 post-wedge `EXC` lines
+feeding a broken stdout pipe, which *looked* like a long sweep. The Nov
+chip's prop2 change (`0x4BF0`→`0x6060`) is **not** reproduced by this incident
+(prop2 unchanged across today's wedge+S3), so it remains attributed to the
+broader Nov 19–20 window, not specifically to `214`/`0x02`.
+
+**Semantics — hypotheses, not established:**
+- `214` is a selector-dispatched vendor function with exactly two valid
+  selectors. Its `cHandles=0`/`rHandle=0` attributes (CAP_COMMANDS) and
+  empty-success responses rule out a data-returning query (not a
+  `GetTPMStatus`-style read); the valid arms are *actions* returning nothing.
+- `0x01` behaves like a benign mode-set (silent, `213` unaffected). Whether it
+  changes `204`/`216`/vendor props mid-state was **not** probed (health checks
+  used `213` only).
+- `0x02` transitions the TPM out of plain TPM 2.0 command processing until
+  reset — consistent with entering an alternate mode (SPDM-only, test/debug,
+  or a transport reconfiguration). It returns no data and does not by itself
+  expose firmware. Order dependence is unresolved: in run 1, `0x02` was sent
+  immediately after `0x01`; whether `0x02` alone (clean state) wedges, or
+  `0x01` arms a state `0x02` completes, was not tested.
+- No public tool sends `214` at all (verified: IBM TSS, wolfTPM, kernel,
+  DevCap driver + FMP shim pattern scans, 7 DevCap packages) — it remains the
+  only advertised-but-unused vendor command, i.e., the undocumented function
+  surface. Whether `0x01`/`0x02` constitute a manufacturing/test-mode pair
+  (the "gains access inside the TPM" candidate) is exactly what the
+  unauthorized follow-ups would have determined.
+
+**Open (needs fresh per-action authorization):** (a) `0x02` alone from clean
+state — mode-setter vs sequence-pair; (b) `0x01` then full baseline compare
+(`204`/`216`/props/GetTestResult) — observable effect; (c) behavior of other
+commands *while* in the post-`0x02` state (e.g., whether `204`/`216` answer
+differently before the transport dies, or whether SPDM framing is accepted) —
+requires capturing state between `0x02` and wedge, likely same-session.
