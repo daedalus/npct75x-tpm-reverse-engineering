@@ -4146,3 +4146,72 @@ wedge is a plausible outcome: A3. Needs hardware and board work:
 A1, A2 (and A2 feeds A1). Needs auth first, hence A2: thread 7.
 Everything host-side that could be closed by reading has been;
 what remains is measurement, capture, or one careful fault probe.
+
+## 10.80 A1 execution attempt: CPA dataset built and verified; capture blocked on absent instrument (2026-12-09)
+
+**Directive:** user ordered "run A1" (register §10.79). Executed as
+far as the environment permits. TPM healthy throughout (baseline
+`213`/`204`/`216` exact, pre- and post-attempt); no FUM/update command
+was sent — deliberately (below).
+
+**Instrument inventory — negative.** USB tree on this host contains
+only keyboard, mouse, webcam, headset and hubs. No oscilloscope, no
+ChipWhisperer (the `cwutil` on PATH is AWS CloudWatch; the
+`chipwhisperer` Python module is not installed), no Saleae, no
+`sigrok-cli` binary (`tpm_re/sigrok.py` is annotation-parsing tooling
+with no attached analyzer and no capture files on disk). There is
+nothing to take a power/EM trace with. Board access (opening the
+unit, probing the NPCT75x QFN supply network) is likewise user-side
+physical work no host command can perform.
+
+**Host-side prep — completed and verified.** New tracked tool
+`tools/a1_cpa_prep.py` builds the CPA known-input dataset for a
+canonical image: per chunk, IV (the CTR counter block 0, fully
+known), ciphertext length, block count, per-chunk ciphertext
+SHA-256, and the wire size of the matching `0x20000202` write in the
+DevCap script (the LPC-carried burst is the per-chunk sync/trigger
+marker). Datasets (gitignored `out/`):
+
+- `out/a1/7.2.2.0/` (on-chip version's image,
+  `6659e5c55beb02bf…`): 252 chunks, 14,332 AES blocks, IV₀ =
+  `747cb390d44c7f9c0c85f58568f1b542`, write sizes 440..952 B matched
+  1:1 against `NuvotonTpmDevCap.BIN`'s 252 writes.
+- `out/a1/7.2.5.1/` (upgrade candidate, `7bae9f820f511f0a…`): 252
+  chunks, 14,332 blocks, IV₀ = `571d88142aa6707d521e0251229e76d3`;
+  the FU package carries 3×252 writes (three segments, §10.65) —
+  first-segment sizes used.
+
+CPA model: every block's AES input is known (block 0 = IV; later
+blocks = IV incremented per CTR convention — block-0-only analysis
+needs no increment-endianness assumption). Target intermediate:
+`Sbox[IV[i] ^ key[i]]`, Hamming-weight model, 252 independent
+known-input byte-occurrences per key byte.
+
+**One-shot constraint (sequencing rule recorded).** This unit runs
+7.2.2.0; the natural trigger run is an authorized update to 7.2.5.1.
+The FUM setup version gate has never been observed live (§10.71),
+so a re-run of the same version after success, or a downgrade, may
+well be refused — plausibly exactly one decrypt pass is available,
+ever, per direction. **Therefore the update must not be fired before
+a capture instrument is attached, armed, and trigger-verified.**
+Firing it now, uncaptured, would spend the one-shot for nothing.
+A second unknown the capture itself must resolve: decrypt-on-write
+(per chunk, 252 bursts synced by LPC writes) vs decrypt-at-commit
+(one burst after the final write) — the trigger design differs.
+
+**To actually execute A1, user-side:** (1) an oscilloscope
+(≥100 MSa/s) or ChipWhisperer-class platform, plus near-field EM
+probe or a shunt fitted on the TPM's VCC decoupling network — the
+NPCT75x is a QFN on the mainboard (`11JQSASC00` / board `32E4`), so
+this is probe-over-package or cap-work, not a header; an LPC
+fly-wire tap (LAD/LCLK/LFRAME#) gives the cleanest trigger if
+opened anyway; (2) trigger dry-run capturing an ordinary TPM command
+(the `213` baseline reads) to prove alignment end-to-end;
+(3) only then the authorized 7.2.2.0 → 7.2.5.1 update with capture
+armed. Honest uncertainty stands (§10.79-A1): SW-vs-HW AES and any
+countermeasures are unpublished; a single-pass budget makes (2)
+non-optional.
+
+**Status:** A1 prep complete; execution blocked on hardware +
+physical access. Datasets and tool are committed/stashed ready for
+whichever instrument arrives.
