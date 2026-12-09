@@ -3340,6 +3340,11 @@ Everything else (choreography, timings, flush-on-success) stays as
 authorized here. TPM state after the round: byte-identical baseline,
 no wedge, no S3 needed.
 
+**Correction (§10.76, 2026-12-09):** the handle sent here, `0x4000000B`, is
+`TPM_RH_ENDORSEMENT`, not platform (platform is `0x4000000C`). The
+`rc=0x185` therefore measured the *endorsement* hierarchy as disabled.
+See §10.76 for the full handle correction.
+
 ## 10.69 CRB ctrl_cancel retry: owner hierarchy also rejects CreatePrimary (rc 0x185); cancel pending after two attempts (2026-12-09)
 
 **Authorization.** User said "continue" on §10.68's proposed retry:
@@ -3371,6 +3376,13 @@ cancel mechanism itself. Remaining variant, if pursued: endorsement
 hierarchy (`TPM_RH_ENDORSEMENT 0x4000000C`), same RSA-2048 template —
 a third command variant requiring fresh per-action authorization.
 CRB otherwise remains closed at §10.67.
+
+**Correction (§10.76, 2026-12-09):** `TPM_RH_ENDORSEMENT` is `0x4000000B`,
+not `0x4000000C` (that is `TPM_RH_PLATFORM`), and §10.68 already sent
+`0x4000000B`. The interpretation above is inverted: endorsement (§10.68)
+and owner (here) are the disabled hierarchies; platform is enabled but
+auth-gated (§10.75 account, handle-corrected in §10.76). No endorsement
+retry remains — all three parents are now measured. See §10.76.
 
 ## 10.70 Internal-memory accessibility: complete MMIO aperture sweep — no hidden blocks (2026-12-09)
 
@@ -3599,5 +3611,111 @@ fully excluded from one rc).
   (§10.69's remaining variant) is likewise dead at the same first
   step — keygen never starts in any transport. Cancel remains
   untested and, via CreatePrimary, now unreachable on this unit.
+
+**Correction (§10.76, 2026-12-09):** the handle sent here, `0x4000000C`,
+is `TPM_RH_PLATFORM`, not endorsement (endorsement is `0x4000000B`, sent
+in §10.68). The `BAD_AUTH` above re-measured the already-known platform
+auth gate (§§10.71–10.74); endorsement auth state was not measured here.
+The CVE/cancel unreachability conclusions survive with corrected
+reasons. See §10.76.
+
+## 10.76 BIOS capsule reversal: DXE platform auth is fresh random per Clear, never persisted — capsule route closed; hierarchy-handle corrections (2026-12-09)
+
+**Scope: offline only, no TPM sends.** Source is the official Lenovo
+`M47KT33A` capsule (`IMAGEM47.ROM`, SHA-256
+`1c870b38b572033ec66cc6d59f32ebf368c91fa8b8260070b5d5855ab5ec634d`),
+UEFIExtract dump, PE32 bodies disassembled with objdump:
+`Tpm20PlatformDxe` (GUID `0718AD81-F26A-4850-A6EC-F268E309D707`, 77,088 B,
+SHA-256 `6bab4d17fa48a714696f2ec880504f591c556832247ecbbf9e167533b554d5e7`),
+`TcgPlatformSetupPolicy` (GUID `196CA3D8-9A5A-4735-B328-8FFC1D93D188`,
+3,456 B, SHA-256 `ecb0f1b2f99d7c9c499e38d608d5fa4e70cd75a632d8841d2fe2f43ef6ae4cb8`),
+`AmiTcgPlatformDxe` (GUID `A29A63E3-E4E7-495F-8A6A-07738300CBB3`, 35,616 B,
+SHA-256 `3171b6327dcbf63f09d80e6e675c6f9e2486f144aa49080620074e32894eb501`),
+`TcgDxeplatform` (GUID `2688B232-9C02-4C12-BE1F-857C0FF2AAE3`, 5,568 B,
+SHA-256 `bfd558923180c8e46096a1e03fa5191dd8772a32a748e83137210d37b645a170`).
+
+**Provisioning mechanism (`Tpm20PlatformDxe`).** The provisioning
+callback at `0x1b7c` (callback table `0x10150[0]`, dispatcher `0x1c88`)
+`LocateProtocol`s the SetupPolicy interface
+(`bb6cbeff-e072-40d2-a6eb-bab75bde87e7`) via gBS+0x140. If the protocol
+is present and its byte `+0x10` is 0, provisioning is skipped (Setup
+disabled it); a `LocateProtocol` failure falls through with defaults.
+Auth length is cached in the global WORD at `0x10160` (init `0xFFFF`):
+on first use it reads protocol byte `+0x06` — `1` → `0x14` (20 B),
+`2` → `0x20` (32 B), anything else or an unreadable protocol → `0x14`.
+The sole call site of the fill helper `0x28c0` generates that many bytes,
+then calls the `HierarchyChangeAuth` wrapper `0x2ab8` (CC `0x129`,
+handle `TPM_RH_PLATFORM 0x4000000C`, **empty PW session** — session
+builder `0x26fc` NULL-auth branch writes handle `0x40000009`, empty
+auth/nonce — newAuth = `TPM2B_AUTH` over the stack buffer). The caller
+discards the wrapper result. The sibling `HierarchyControl` path
+(`0x2e90` → wrapper `0x2c78`, CC `0x121`, platform handle, empty PW)
+disables endorsement `0x4000000B` iff byte `+0x16`==0, owner
+`0x40000001` iff byte `+0x15`==0, platform `0x4000000C` iff byte
+`+0x14`==0.
+
+**Random source (helper `0x28c0`).** It `LocateProtocol`s
+`EFI_TCG2_PROTOCOL` (`607f766c-7455-42be-930b-e4d76db2720f`; cached at
+`0x10f18`), calls `GetCapability` (method+0x00, `Size=0x24`) and compares
+the capability `ManufacturerID` at +0x18 against `0x494E5443` (`INTC`).
+Intel match → local byte generator `0xefb4` (gRT `GetTime` mixed with
+gBS `GetNextMonotonicCount`). Otherwise → `TPM2_GetRandom`
+(tag `0x8001`, CC `0x17B`, `bytesRequested`=length) via `SubmitCommand`
+(method+0x18), response-code checked at rsp+0x86, bytes copied from
+rsp+0x8c. This unit's NPCT75x is not `INTC`, so the `GetRandom` branch
+mints the auth.
+
+**SetupPolicy protocol (`TcgPlatformSetupPolicy`).** Its init (`0x790`)
+allocates the 0x28-byte interface and fills it field-by-field from the
+AMI `Setup` variable (name `Setup`, GUID
+`ec87d643-eba4-4bb5-a1e5-3f3e36b20da9`, 0x244 B, via gRT `GetVariable`);
+method+0x20 (`0x34c`) re-syncs Setup↔interface and maintains
+`TcgInternalSyncFlag`. Semantics: `+0x06` auth-length selector,
+`+0x10` provision-enable, `+0x14/+0x15/+0x16` hierarchy-disable flags.
+`AmiTcgPlatformDxe` locates this protocol and calls its +0x20 sync for
+PPI/setup handling, but contains no TCG2 protocol and no
+`HierarchyChangeAuth`/`GetRandom`/`HierarchyControl` command
+construction; `TcgDxeplatform` contains neither GUID nor those CCs.
+`Tpm20PlatformDxe` is the sole provisioning site among the TCG platform
+modules.
+
+**Persistence check: none.** After `HierarchyChangeAuth` the caller
+(`0x1b7c`) only emits a debug print and returns; the wrapper only
+`SubmitCommand`s. The generated bytes exist solely in the caller's stack
+`TPM2B_AUTH` and are discarded — no `SetVariable` (gRT+0x58), no store
+into the SetupPolicy interface, Setup, `TPMPERBIOSFLAGS`, or any PPI
+variable on this path. Because the wrapper authenticates with an empty
+PW session, installation can only succeed when the platform authValue is
+already empty (post-Clear) — precisely the §10.74 observation; on later
+boots the same attempt fails `BAD_AUTH` silently and the NV-resident
+value persists.
+
+**Verdict.** The installed platform authValue is fresh randomness minted
+at the post-Clear POST (`TPM2_GetRandom` here), 20 or 32 bytes per the
+Setup selector, never written anywhere host-readable. The BIOS capsule
+therefore cannot recover it — deterministically or otherwise. The
+capsule avenue is closed (disproved). The only theoretical recovery left
+is bus-level capture of the DXE `HierarchyChangeAuth` during a
+post-Clear POST (LPC tap), which per §10.64 would still not enable
+firmware readout.
+
+**Correction (§10.76) — hierarchy handles in §§10.68/10.69/10.75.**
+EDK2 `Tpm20.h`: `TPM_RH_ENDORSEMENT=0x4000000B`,
+`TPM_RH_PLATFORM=0x4000000C`, `TPM_RH_OWNER=0x40000001` (corroborated by
+the `HierarchyControl` targets above). §10.68 sent `0x4000000B` labeled
+platform — actually endorsement, `rc=0x185` = endorsement disabled.
+§10.75 sent `0x4000000C` labeled endorsement — actually platform,
+`rc=0x9A2 BAD_AUTH` = platform enabled with non-empty authValue
+(consistent with §§10.71–10.74, no new endorsement finding). §10.69
+(owner) stands. Corrected CreatePrimary map: endorsement disabled,
+owner disabled, platform enabled-but-auth-gated — the inverse of
+§10.69's interpretation. Surviving conclusions: CVE-2025-2884 remains
+unreachable from the OS (platform parent auth-gated with unknown random
+auth; endorsement/owner disabled), and CRB `ctrl_cancel` via
+CreatePrimary is now measured closed for all three hierarchies, no
+retry needed. Withdrawn: "endorsement authValue non-empty measured"
+(§10.75) and "platform+owner disabled, endorsement only parent"
+(§§10.68–10.69). This correction is offline (spec constants + DXE code);
+no live sends were made or are needed for it.
 
 
