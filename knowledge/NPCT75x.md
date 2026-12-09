@@ -2862,3 +2862,54 @@ v1 until v3 is tested). Round-6 live test pending authorization.
 Round-5 cleanup verified: switchback `rc=0x000`, `INTF_ID=0x00006100`,
 baseline exact, numbering stable at `tpm1`/`tpmrm1` (existing symlinks
 correct), `abrmd` active under the §10.57 local unit override.
+
+## 10.59 V3 driver: per-invoke CMD_READY fixes bootstrap — clean probe, RM registered (2026-12-09)
+
+**Authorization.** Exact round-6 sequence approved: `tpmmmio` + abrmd
+stop + dump/baseline; one `214/0x02`; unbind `tpm_tis`; insmod v3;
+read-only tests; `rmmod`; one `214/0x01` via raw-MMIO loc0; rebind;
+baseline/symlink check; cleanup; abrmd restart. Fallbacks unused.
+
+**Result — bootstrap completely clean.** Dmesg for the v3 insmod:
+
+```
+tpm_crbmm MSFT0101:00: MEMORY_MAPPED device selects CRB (INTF_ID=0x1027911); proceeding
+tpm_crbmm MSFT0101:00: Disabling hwrng
+```
+
+No "Operation Timed out", no "field failure mode", and **no slow
+CMD_READY logs** (v3 logs only `rc!=0` or >20 ms — none fired, including
+for the first post-SelfTest invoke). Proceeding→registering took ~8 ms
+total. `/dev/tpm1` **and** `/dev/tpmrm1` both registered (rounds 4–5 had
+no `tpmrm`). Read-only verification through the RM: `tpm2_getcap
+properties-fixed` correct, vendor `213`/`204`/`216` exact, and
+`recover --check-only` healthy via the kernel CRB driver itself.
+
+**Mechanism discrimination.** The two v3 changes were confounded by
+design, but the timing logs separate them: every CMD_READY poll returned
+in ≤20 ms (most ~1 ms), and the whole probe including SelfTest +
+cc_attrs GetCapability finished in ~8 ms — far under the 750 ms budget
+the bump raised to 15 s. The operative factor must therefore be the
+CMD_READY *write* re-arming the firmware after SelfTest (the poll
+acknowledges immediately once written), not extra poll budget: without
+the write, the post-SelfTest invoke simply never starts (750 ms of
+polling, then core cancel); with it, the invoke completes in ~1 ms.
+The duration bump is retained as belt-and-braces (harmless: steady-state
+invokes are ~1 ms either way). Firmware picture: `TPM2_SelfTest` leaves
+the NPCT75x CRB engine in a state that silently ignores `ctrl_start`
+until `ctrl_req.CMD_READY` is written again — a quirk stock `tpm_crb`
+never hits on PTT/fTPM because those firmwares don't do this (and the
+core only issues CMD_READY at chip-start).
+
+**Cleanup** as rounds 4–5: switchback `rc=0x000`, `INTF_ID=0x00006100`,
+`tpm_tis` rebind → `tpm1`/`tpmrm1` (symlinks correct), baseline exact,
+modules unloaded, `abrmd` active.
+
+**Repo state:** v3 source promoted to `tools/tpm_crbmm/` (README
+updated); this closes the bootstrap quirk — the patched driver is now
+indistinguishable from a stock-bind success (modulo the AMD hwrng
+quirk, which is upstream behaviour). Remaining CRB unknowns are now
+only cosmetic: whether the 15 s bump is ever needed (probably not,
+given ~1 ms invokes), and Windows' MEMORY_MAPPED handling (offline
+inaccessible). A reboot would be the next full-cycle test (stock
+`provider` boot numbering + selector/lock reset), not a CRB question.
