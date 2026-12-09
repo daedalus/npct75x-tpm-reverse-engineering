@@ -3340,4 +3340,36 @@ Everything else (choreography, timings, flush-on-success) stays as
 authorized here. TPM state after the round: byte-identical baseline,
 no wedge, no S3 needed.
 
+## 10.69 CRB ctrl_cancel retry: owner hierarchy also rejects CreatePrimary (rc 0x185); cancel pending after two attempts (2026-12-09)
+
+**Authorization.** User said "continue" on §10.68's proposed retry:
+identical round-15 probe with `primaryHandle = TPM_RH_OWNER
+(0x40000001)` (poll window extended to 30 s; cancel still at +300 ms).
+
+**Outcome: same fast rejection.** Locality granted (state 0x83, tail
+values identical to round 15); CreatePrimary returned `rc=0x185`
+in 5 ms — `tpm2_rc_decode`: "handle(1): hierarchy is not enabled or
+is not correct for the use". `ctrl_start` never stayed set through
+the cancel point; `ctrl_cancel` was never written; no primary created;
+relinquish clean; switchback/rebind/baseline byte-identical; no wedge.
+
+**Interpretation.** Both storage hierarchies (platform §10.68, owner
+here) reject CreatePrimary with a hierarchy error as marshaled. The
+decoder pointing at the handle (rather than an ATTRIBUTES/VALUE error
+on the template) supports hierarchy-state as the cause: the plausible
+deployment picture is OEM policy with platform+owner disabled and
+endorsement left as the only CreatePrimary parent (modern
+Windows/EK-centric provisioning). A grep of the dossier finds no prior
+successful CreatePrimary on this unit to contradict either reading.
+Template-attribute causes cannot be fully excluded from one rc, but
+two different hierarchy handles failing identically makes pure
+template error unlikely.
+
+**Net.** `ctrl_cancel` remains untested after two authorized attempts;
+the blocker is finding a *slow command this TPM accepts*, not the
+cancel mechanism itself. Remaining variant, if pursued: endorsement
+hierarchy (`TPM_RH_ENDORSEMENT 0x4000000C`), same RSA-2048 template —
+a third command variant requiring fresh per-action authorization.
+CRB otherwise remains closed at §10.67.
+
 
