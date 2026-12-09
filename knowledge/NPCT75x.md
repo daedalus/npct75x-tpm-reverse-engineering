@@ -3233,4 +3233,44 @@ remains blocked on exactly two things, both user-side: board inspection
 (external flash / test pads around the NPCT75x) or physical extraction
 hardware.
 
+## 10.66 Frontier re-attack III: BIOS-dump copy, fwupd cache, ACPI strings, legacy config ports (2026-12-09)
+
+**Motivation.** User again asked to think outside the box. Four
+never-tested host surfaces were probed read-only; all negative. No TPM
+commands sent; the only live touches were legacy port *reads* (inb) plus
+standard SuperIO index-set/data-read ID queries with the index register
+restored afterwards (lm-sensors-style, no device configuration changed).
+
+**No second capsule copy in the BIOS flash.** Raw search of the local
+16 MB `opencode/spi_dump.bin` for the 7.2.2.0 chunk-0 IV (16 B), chunk-0
+first 64 B, FU segment-0 setup params (first 32 B), and a write-record
+IV: 0 hits each. No uncompressed copy of the update payload exists in
+BIOS flash (consistent with LZMA-compressed firmware volumes;
+§10.64 raw-GUID result stands).
+
+**fwupd/OS caches hold no payload.** `/var/lib/fwupd` + `/var/cache/fwupd`
+contain only LVFS metadata and the daemon's own PKI — no capsule files,
+no cached images. Nothing on this host ever stored a decrypted artifact.
+
+**ACPI strings negative.** Strings audit of DSDT, all 11 SSDTs, and TPM2
+for `nuvoton|npct|msft0101|tpm|FED4`: zero hits. No vendor SSDT methods
+surface at strings level (the TPM2 table's MEMORY_MAPPED start method 6
+was already parsed in earlier rounds).
+
+**Legacy config ports absent.** `inb`: 0x2E=0x02, 0x2F=0xFF, 0x4E=0xFF,
+0x4F=0xFF, 0x870/0x871=0xFF. Index-set ID reads at 0x2E/0x2F (regs
+0x20/0x21 chip ID, 0x07 LDN) all return 0xFF — neither 0x2E nor 0x4E
+hosts a SuperIO-style configuration space here (the stray 0x02 read on
+the index port is an LPC latch artifact; index restored to 0x02).
+NPCT75x configuration on this board is MMIO-only, and that space was
+already fully dumped in prior rounds. No test-mode back door via
+legacy ports.
+
+**Net.** The set of "surfaces never actually looked at" is now empty to
+the best of our knowledge: command interface, MMIO (incl. writability),
+legacy I/O + config ports, BIOS flash, OS caches, ACPI, host updaters,
+public implementations, and the payloads' cryptography at every
+granularity. The dump objective remains blocked only on board
+inspection / physical extraction hardware.
+
 
