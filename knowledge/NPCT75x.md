@@ -3273,4 +3273,37 @@ public implementations, and the payloads' cryptography at every
 granularity. The dump objective remains blocked only on board
 inspection / physical extraction hardware.
 
+## 10.67 CRB descriptor writability completed: all tail regs RO; loc1–3 tails are identical mirrors (2026-12-09)
+
+**Authorization.** User authorized this exact round after the offline
+gap check: round 10 had tested only `ctrl_cmd_pa_low`; loc1–3 tails had
+never been read; five loc0 tail regs were untested. Choreography was
+round 10's proven sequence (one `214/0x02`, unbind `tpm_tis`, raw-MMIO
+probe via `tpmmmio`, one `214/0x01` switchback, rebind, baseline,
+cleanup, abrmd restart); no locality requests, no command-buffer
+invokes.
+
+**Loc1–3 tails — identical mirrors.** First-ever read of the loc1/2/3
+tail blocks (+0x40…+0x6c): byte-identical to loc0 in every register
+(`cmd_size=rsp_size=0x800`, `cmd_pa=rsp_pa=0xFED40080`, highs 0,
++0x40…+0x54 = 0xFFFFFFFF). Descriptors are global constants replicated
+per locality, not per-locality state.
+
+**Writability completed — all RO.** Each of the remaining five loc0
+tail regs (`cmd_size` 0x58, `cmd_pa_high` 0x60, `rsp_size` 0x64,
+`rsp_pa_low` 0x68, `rsp_pa_high` 0x6c) was snapshotted (all asserted
+equal to expected values before any write), write-same tested, written
+with a test value (`0x800→0x900`, `0→1`, `0xFED40080→0xFED41080`), and
+read back: **every write failed to stick** — combined with round 10's
+`cmd_pa_low`, the entire descriptor set is read-only. Restores verified
+per-register and in a finally-sweep; post-probe dump byte-identical;
+switchback/rebind/baseline clean, no wedge, no S3 needed.
+
+**Net.** §10.63's aliasing closure is upgraded from sampled (1 of 6 regs)
+to complete (6 of 6 regs, all localities read). Buffer-window aliasing
+via descriptors is definitively impossible on this firmware. CRB
+register-level exploration has no remaining writable surface; further
+CRB work would need a new specific question (e.g., cancel semantics),
+not more register surveying.
+
 
