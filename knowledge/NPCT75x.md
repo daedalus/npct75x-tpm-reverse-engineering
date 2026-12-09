@@ -3413,4 +3413,36 @@ none. A plaintext internal-memory dump still requires physical
 extraction hardware (or the board inspection for external flash /
 test pads).
 
+## 10.71 FUM setup-only replication: bit-identical to November probe, BAD_AUTH, no state change (2026-12-09)
+
+**Authorization.** User named the FUM family (200/201/202/203/12f) from
+§10.70's untried list and then explicitly authorized the setup-only
+replication option (exact bytes/effects/recovery presented first; the
+erase-probe option was offered with its brick risk and not chosen).
+
+**Execution.** Offline prep extracted the canonical 302-byte setup
+params from `NuvotonTpmDevCap.BIN` (script command #1 @0x5820; stored
+312-byte command SHA-256 `02407501…` matches §10.15; params contain
+digest `ba438def…`). One send over `/dev/tpmrm0` (abrmd stopped):
+CC `0x20000200`, handle `TPM_RH_PLATFORM 0x4000000C`, empty
+`TPM_RS_PW` session attrs 0, correct u16 TPM2B framing via
+`tpm_re.wire`. Full wire command (329 B) SHA-256
+`3cb30cc8dcde…` — **bit-identical to the November §10.15 probe**
+(prefix `3cb30cc8…` recorded then). Response in 2 ms:
+`8001 size=10 rc=0x9a2` (`BAD_AUTH`; tpm2_rc_decode: session 1
+authorization failure without DA implications). No erase/write/commit/
+`12f` sent. Post-send baseline (`204`/`213`/`216`) byte-identical;
+abrmd restarted; TPM healthy.
+
+**Conclusion.** Current firmware behaves exactly as in November:
+setup is gated by the unknown PLATFORM authValue before any state
+change, and an empty-auth setup touches nothing. This closes the
+"retry setup" branch definitively — the remaining FUM unknowns
+(erase/write/commit auth-gate ordering) stay untested by choice,
+since testing erase ordering risks nonvolatile flash damage whose
+recovery would need the same unknown authValue (§10.70 proposal
+recorded the risk; user did not authorize it). FUM remains closed
+for the dump objective: write-only pipeline behind unknown auth
+(§10.64).
+
 
