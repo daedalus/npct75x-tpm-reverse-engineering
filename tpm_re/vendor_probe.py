@@ -39,9 +39,12 @@ from .wire import (
 CC_READ_CLOCK = 0x00000181
 
 # Vendor command codes advertised by the NPCT75x (see knowledge/NPCT75x.md).
+# `0x20000212` (NTC2_LockPreConfig) exists on the chip but is hidden once
+# the configuration is locked; sending it live is state-changing (locks
+# CFG_STRUCT irrevocably) and requires explicit per-command authorization.
 NPCT_VENDOR_CC = (
     0x20000200, 0x20000201, 0x20000202, 0x20000203, 0x20000204,
-    0x20000211, 0x20000213, 0x20000214, 0x20000216,
+    0x20000211, 0x20000212, 0x20000213, 0x20000214, 0x20000216,
 )
 
 # A small default wordlist drawn from the NPCT75x investigation notes.

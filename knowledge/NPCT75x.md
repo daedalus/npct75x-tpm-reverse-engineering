@@ -638,7 +638,7 @@ Associated detection/state:
 
 ## 9. Device-side dump attempts and external cross-checks (2026-11-20)
 
-### 10.1 The vendor command surface is complete — there is no read-back command
+### 10.1 The vendor command surface — read-only inventory (corrected 2026-12-09)
 
 **Observed** (`tpm2_getcap commands`, a read-only `GET_CAPABILITY(TPM_CAP_COMMANDS)`
 call). Exactly nine entries carry `TPMA_CC.V = 1`:
@@ -653,12 +653,23 @@ because its `value` field folds in the `cHandles = 1` attribute; the wire
 command codes remain `0x20000200` and `0x20000211`. All nine are already
 listed in §4.2. None of them is a firmware/flash read.
 
-**Derived** from wolfTPM v4.2.0 (`wolftpm/tpm2.h`, source cloned and read
-offline from `https://github.com/wolfSSL/wolfTPM`):
+**Updated** (2026-12-09): vendor command `0x20000212` (`NTC2_LockPreConfig`)
+exists in the NPCT75x vendor surface and is confirmed offline (IBM TSS,
+wolfTPM `Implementation.h:1327`, `ntc2lockconfig.c`). It does **not** grant
+access — it *locks* the configuration (`IsLocked = 0xAA` in `CFG_STRUCT`,
+per `TPM_Types.h:2856`). After locking, `NTC2_PreConfig` writes are rejected
+with `"Preconfig is already locked"`. This command is hidden from
+`GET_CAPABILITY` once the TPM is in the locked state, but the DevCap EFI
+driver (`devcap_driver.asm`) still forwards it verbatim if present in a
+script. It is absent from the initial CAP_COMMANDS list (the nine commands
+above) because the TPM enters the locked state after a prior `211` or `212`
+execution; on this unit `IsLocked = 0xAA` live, confirming the lock is active.
 
-* `TPM_CC_NTC2_PreConfig = CC_VEND + 0x0211` → `0x20000211` (auth required,
-  state-changing, unprobed here).
-* `TPM_CC_NTC2_GetConfig = CC_VEND + 0x0213` → `0x20000213` (read-only).
+`TPM_CC_NTC2_PreConfig = CC_VEND + 0x0211` → `0x20000211` (auth required,
+state-changing, unprobed here, needs `TPM_RH_PLATFORM` authValue).
+`TPM_CC_NTC2_GetConfig = CC_VEND + 0x0213` → `0x20000213` (read-only).
+`TPM_CC_NTC2_LockPreConfig = CC_VEND + 0x0212` → `0x20000212` (no parameters,
+locks config, one-way).
 
 `NTC2_GetConfig` returns an 18-byte `CFG_STRUCT`, not an opaque bitmask. Our
 live response `ffffa700fbff7ffffbfffffffbf0ffffaaaa` decodes as:
@@ -684,6 +695,13 @@ The Nuvoton-specific SPDM vendor commands are `GET_PUBK`, `GIVE_PUB`,
 `TPM2_CMD`, `GET_STS_` and `SPDMONLY` (wolfSPDM, `src/vendor/spdm_nuvoton.c`).
 `TPM2_CMD` merely wraps ordinary TPM commands in an AES-256-GCM encrypted
 SPDM session; none of these commands reads firmware.
+
+**Correction**: The claim that the vendor command surface is "complete" in the
+original §10.1 has been updated. Command `0x20000212` (`NTC2_LockPreConfig`)
+is a real NPCT75x vendor command that exists in the surface but does not grant
+access — it irreversibly locks configuration. No access-granting undocumented
+vendor command beyond `211`/`213` (with known/unknown auth) has been found in
+any offline source.
 
 ### 10.2 Public security targets confirm the plaintext never leaves the chip
 
@@ -2131,3 +2149,53 @@ BIOS-embedded avenue now closed for the actual machine flash, every
 host-side firmware source is exhausted; the remaining path to a dump
 of *this unit's* firmware is unchanged: authorized physical/internal-
 flash extraction (§10.46).
+
+### 10.49 Undocumented function `0x20000212` — NTC2_LockPreConfig
+
+**Finding**: Offline analysis of IBM TSS (`kgoldman/ibmtss`, cloned to
+`/tmp/opencode/ibmtss`) and wolfTPM definitions reveals that vendor command
+`0x20000212` is defined as **`NTC2_LockPreConfig`** in `utils/ibmtss/Implementation.h:1327`
+and implemented in `ntc2lockconfig.c`. It takes no parameters, variadic
+terminator `TPM_RH_NULL, NULL, 0`, and calls:
+
+```
+sub edx, 0x20000211; je 0x1410   // 211 PreConfig pre-check (builds 8001…20000213)
+cmp edx, 1; je 0x14fc            // 212 LockPreConfig (forwards verbatim via sender 0x25c4)
+```
+
+Key semantics:
+- **212 = `LockPreConfig`**: locks `CFG_STRUCT` with `IsLocked = 0xAA`. After locking,
+  `NTC2_PreConfig` writes are rejected ("Preconfig is already locked"). This is
+  the opposite of an access-granting command.
+- `211 = PreConfig`: writes `CFG_STRUCT` (needs `TPM_RH_PLATFORM` auth per
+  wolfTPM `tpm2.c:6857`), state-changing but grants config.
+- `213 = GetConfig`: read-only, returns the 18-byte `CFG_STRUCT`.
+- `214` = 1-byte selector sweep (blindly wedged the chip; true semantics unknown —
+  still being swept across all binaries/scripts/public sources).
+- `216` = empty (in CAP_COMMANDS list only, not live because hidden once locked).
+
+`0x20000212` is **not** in the initial advertised `CAP_COMMANDS` (the nine
+entries listed in §10.1) because it becomes hidden once the TPM enters the
+locked state. The DevCap driver (`devcap_driver.asm`) still forwards it verbatim
+if present in a script, which contradicts §10.1's "vendor surface is complete"
+claim. Sending `212` live would be state-changing (locks config); therefore it
+must be used only with explicit authorization naming the exact command.
+
+No other gap code between `205–210`, `215`, or `217+` was found granting internal/
+debug access; the search across `opencode/**/*.exe/.efi/.pe/.sys/BIN/bin` files
+(70 files scanned for codes `0x20xx`) returned zero meaningful hits for these
+gap codes. The residual unknowns (e.g., `0x20000204` probe behavior, `0x20000216`)
+are covered by existing §10.43–§10.45 findings.
+
+## 10.50 Firmware dump remains on-die (2026-12-09)
+
+Firmware plaintext or key can only be recovered from DevCap container gaps or the
+Nuvoton Windows updater by mapping non-command bytes in both DevCaps; disassemble
+embedded PE drivers; strings/disasm `DevCapWIN.EXE`/`DevCapWINx64.EXE` for keys,
+auth, vendor CCs. No safe FUM read command exists (no read-back primitive on 7.2.2.0;
+payloads AES-CTR encrypted, key manufacturing-installed/clear-zeroized, FIPS 140-3;
+HP/Lenovo/Dell byte-identical, no plaintext copy or nonce reuse). Requires
+physical/internal-flash extraction (chip-off/in-circuit), user-provided hardware
+access only. See §10.46.
+
+This concludes §10.48 and §10.49.
