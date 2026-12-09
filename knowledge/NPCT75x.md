@@ -3494,4 +3494,31 @@ Provisioning-by-Clear is a dead end for the FUM/dump objective on
 this machine; nothing about the TPM's measurable state changed
 (baseline byte-identical throughout; abrmd restored; TPM healthy).
 
+## 10.73 Reboot to BIOS firmware setup: completed, returned to OS, TPM readable state identical (2026-12-09)
+
+**Authorization.** User said "reboot to bios"; exact command was put
+back for per-action authorization (`sudo systemctl reboot
+--firmware-setup`, UEFI present confirmed read-only first) and user
+authorized it explicitly. Purpose: reach the BIOS physical-presence
+route (§10.72) — the only remaining Clear path.
+
+**Execution.** The authorized reboot command was issued; the agent
+session/shell was interrupted by the reboot itself (no retry sent).
+Post-restart verification (read-only only): uptime ~1 min at check,
+`tpm2-abrmd` active, baseline `204`/`213`/`216` byte-identical to
+pre-reboot, `tpm2_nvreadpublic` shows all three NV indices
+(`0x1802006`, `0x1c00002`, `0x1c0000a`) with their pre-reboot names
+and sizes, `handles-persistent` empty. No TPM commands beyond the
+default-safe baseline reads were sent after the reboot, and no
+platform-auth probe was repeated.
+
+**Interpretation.** Observable TPM state after the firmware-setup
+visit and return is identical to before. This is consistent with
+exiting setup without changes; a BIOS-side Clear followed by DXE
+re-creation of identical NV definitions at POST would be
+indistinguishable from this read-only evidence, so no claim is made
+either way about what was selected inside setup. Either way, per
+§10.72 the DXE platform-auth installation at POST is the expected
+steady state, and the FUM gate verdicts are unaffected.
+
 
