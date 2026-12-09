@@ -3372,4 +3372,45 @@ hierarchy (`TPM_RH_ENDORSEMENT 0x4000000C`), same RSA-2048 template —
 a third command variant requiring fresh per-action authorization.
 CRB otherwise remains closed at §10.67.
 
+## 10.70 Internal-memory accessibility: complete MMIO aperture sweep — no hidden blocks (2026-12-09)
+
+**Authorization.** User asked to find whether the TPM's internal memory
+can be dumped. After offline prep showed prior dumps sampled only ~15
+offsets per 4 KiB locality page, user authorized a read-only sweep of
+the full mapped 0x5000 window in TIS state (no interface switch, no
+writes, `tpm_tis` stayed bound; `tpmmmio` loaded, abrmd stopped during,
+then unloaded and abrmd restarted; baseline exact afterwards).
+
+**Sweep result (5,120 words classified).** 97 known registers, 4,493
+words read `0xFFFFFFFF`, 512 words in the loc0 buffer window
+(+0x80…+0x87F) — all-FF in TIS mode (window decodes only in CRB mode,
+and then holds host-supplied command/response data only) — and exactly
+18 anomalous words: three patterns replicated identically in *every*
+locality page:
+
+- `+0x10 = 0x00000083` — locality status word not previously sampled
+  (valid|assigned pattern, same in all localities; status, not storage);
+- `+0xF00/+0xF04` — DID_VID/RID (`0x00fc1050`/`0xffffff01`) mirrored in
+  every locality page, not just loc0 as previously dumped;
+- `+0xF90 = 0xFFFFFF00` — single reserved/status word per page.
+
+Every other gap (+0x1C–0x2F, +0x70–0x7F, +0x880–0xEFF, +0xF08… except
+above, per-loc equivalents) reads all-FF: unimplemented address space,
+no decoded storage. No zero-filled RAM-like regions exist either
+(0 words read 0x00000000).
+
+**Verdict on internal-memory dumping.** The host-visible memory map is
+now exhaustive at word granularity: sampled registers are *all* the
+registers; internal SRAM/flash is not reachable through the MMIO
+aperture in either interface mode. Combined with §10.63–§10.66
+(command interface, descriptors, legacy ports, config ports, BIOS/OS
+caches all closed), there is no host-side path to internal memory.
+The only untested variant — extending the mapping beyond 0x5000 to
+check for decode past the five locality pages — was offered and not
+authorized; it could at most reveal differently-placed registers,
+not flash/SRAM contents, since the window that *does* decode contains
+none. A plaintext internal-memory dump still requires physical
+extraction hardware (or the board inspection for external flash /
+test pads).
+
 
