@@ -20,8 +20,9 @@ hypothesis, method, verdict, note). Python package: `tpm_re/` (CLI:
    - `0x20000211` PreConfig (needs PLATFORM authValue — unknown; state-changing).
    - `0x20000212` LockPreConfig (one-way: locks `CFG_STRUCT` forever).
    - `0x20000214` selectors `0x01`/`0x02` (PTP interface-select: `0x02`
-     switches TIS→CRB, so the TIS driver sees a dead chip — see §10.53;
-     `0x01` presumably switches back, untested; other 254 selectors `0x143`).
+     switches TIS→CRB, so the TIS driver sees a dead chip; `0x01` switches
+     CRB→TIS — both confirmed §10.53/§10.55, switchback also clears
+     `INTF_ID` lock bit19; other 254 selectors `0x143`).
    - `0x2000012f` FieldUpgradeStart alias.
    - Any `Policy*`/`HierarchyChangeAuth`/NV-define sequence that alters auth state.
 3. **Offline-first.** Exhaust host-side sources (binaries, scripts, public
@@ -46,6 +47,13 @@ sudo python3 -m tpm_re recover            # package entry point
 sudo python3 tools/tpm_recover.py         # equivalent shim
 python3 -m tpm_re recover --check-only    # probe health only (no root, no suspend)
 ```
+
+**Alternative for the `214/0x02` case only (§10.55):** if raw-MMIO tooling is
+already loaded (`tools/tpm_mmio/`), sending `214` selector `0x01` via CRB
+loc0 switches back to TIS with no suspend (confirmed 2026-12-09, baseline
+identical; `INTF_ID` lock bit19 reads 0 afterwards). Still a state-changing
+vendor send — needs the same per-action authorization; S3 remains the
+default recovery (works for all wedge causes, no extra tooling).
 
 Implementation: `tpm_re/recover.py`. It (1) probes the baseline below,
 (2) verifies the platform device is still bound and `deep` is the selected

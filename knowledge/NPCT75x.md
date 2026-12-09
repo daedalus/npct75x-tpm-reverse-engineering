@@ -2438,6 +2438,11 @@ function — but it grants a different *transport*, not data access: every
 command answered over CRB answers identically over TIS. No firmware read-back
 appears through either interface.
 
+**Correction (§10.55, 2026-12-09):** switchback confirmed — `214/0x01` via
+CRB loc0 returns `rc=0x000` and restores TIS (selector 0) with the exact
+baseline, no S3 needed. Residue: `intf_sel_lock` (INTF_ID bit19) reads 0
+after switchback vs 1 at boot.
+
 **Open (needs fresh per-action authorization):** (a) `214/0x01` switchback via
 CRB loc0 — test **first**, skip loc4 CRB entirely; (b) properly-formed
 GetCapability via CRB; (c) `214/0x01` send from healthy TIS then `INTF_ID`
@@ -2503,6 +2508,114 @@ firmware-side counterpart of the §10.53 hardware switch, and independent
 confirmation that the CRB buffer at `FED40080` is a designed platform
 interface, not an accident. Caveat: the same module serves discrete TPM and
 PSP fTPM personalities; on this machine (dTPM present, ACPI start method =
-TIS) there is no evidence the CRB personality ever runs for the NPCT75x at
+6 MEMORY_MAPPED — **Correction (§10.55):** not TIS per se; MEMORY_MAPPED
+means the driver discovers the interface from `INTF_ID`, and Linux's
+partition by start-method alone is why CRB mode is invisible to it) there
+is no evidence the CRB personality ever runs for the NPCT75x at
 boot — the `214/0x02` switch at OS runtime (§10.53) is reachable only via
 the vendor command, with BIOS DXE not involved.
+
+## 10.55 CRB round 2 — switchback confirmed; ACPI/DSDT/DXE machinery decoded (2026-12-09)
+
+**Authorization.** "Keep exploring the CRB mode." Before any live send, the
+exact sequence was put to the user and authorized: reload `tpmmmio`, stop
+`abrmd`, healthy MMIO dump; send `214` selector `0x02`; in CRB mode loc0
+properly-formed GetCapability + `213`, loc1–3 `213` with owner checks (no
+loc4); then `214` selector `0x01` via CRB loc0 (switchback test); S3 only
+if switchback fails. Probes preserved in `tools/tpm_mmio/crb2_char.py` /
+`crb2_dump.py` (the former mirrors AMI DXE's helper semantics below and
+refuses loc4).
+
+### Offline: how firmware/OS machinery is wired for CRB
+
+**ACPI TPM2 table (Correction to §10.54).** The table is revision 4 with
+`start_method = 6` (**MEMORY_MAPPED**, offset `0x30`), `platform_class = 0`,
+`control_address = 0`, trailer `log_min_len = 0x10000`,
+`log_addr = 0xbb0bc000`. Method 6 is *not* "TIS": it means "discover the
+interface from the device at its MMIO resource." Linux made the partition
+explicit (v6.12 sources): `tpm_tis` `check_acpi_tpm2()` claims the device
+iff `start_method == MEMORY_MAPPED` (otherwise `-ENODEV`, "the tpm2_crb
+driver handles this device"); `tpm_crb` `crb_acpi_probe()` refuses method 6
+with `-ENODEV` ("Should the FIFO driver handle this?"). **Neither driver
+reads `INTF_ID` type at probe** — on a MEMORY_MAPPED platform Linux assumes
+the device presents TIS, which is exactly why CRB mode looks dead. (The
+TCG driver-principles flowchart does contemplate `CapCRB`/`CapTIS` probing
+and selector switching by the OS driver; Linux simply never implemented it
+for method 6. What Windows does here is unknown/offline-unavailable.)
+
+**DSDT `\_SB.TPM` (decompiled with `iasl`).** `_HID` returns `"MSFT0101"`
+for this personality (`TTDP=1` = TPM 2.0, `TCMF=0`). OpRegion `TMMB`
+(SystemMemory `0xFED40000`, `0x5000`) exposes TIS fields `ACC0@0x00`,
+`INTE@0x08`, `INTV@0x0C`, `INTS@0x10`, `INTF@0x14` (INTF_CAPS),
+`TSTS@0x18`, `FIFO@0x24`, `IDTF@0x30` (INTF_ID) and `SCMD@0x4C` — the last
+being the CRB `ctrl_start` offset, a shared-template artifact. `_CRS`
+returns the `0xFED40000`/`0x5000` RW resource (observed OS resource
+`fed40000–fed44fff`, polling, no IRQ claimed). A second OpRegion `CRBD` at
+`TPMM` (=`0xFED40000`, len `0x48`) aliases `HERR@+0x04`, `HCMD@+0x40`
+(`ctrl_req`), `HSTS@+0x44` (`ctrl_sts`) for the `_DSM` implementations:
+GUID `6bbf6cab-5463-4714-b7cd-f0203c0368d4` → `STRT` (the CRB-start GUID
+also compiled into Linux `tpm_crb`; fn1 non-AMD path: if
+`(ctrl_sts & 3) == 3` write `ctrl_req = 1`, else error fields), GUID
+`cf8e16a5-c1e8-4e25-b712-4f54a96702c8` → `CRYF` (fn1 returns
+`{1, {1, 0x20}}`). The PPI `_DSM` (`3dddfaa6…`, fn0–8, `PPIV`=1 → `"1.3"`)
+and a second UUID (`376054ed…`, fn1 = FLAG 9) drive SMI (IO 0xB2, OFST
+0x35) over the `PPIM = 0xBC0E8718` variable block (`RQST/RCNT/ERRO/FLAG/
+MISC/OPTN/SRSP`). **No `_DSM`, AML code, or DXE code constructs command
+`0x20000214`** (byte scan of `F24A8`/`F2648`/`111028`/DSDT: zero hits) —
+firmware never switches the interface at runtime.
+
+**DXE dispatcher (`F24A8`, disassembly).** `probe()` reads `INTF_ID`: if the
+register is valid/nonzero it tests bit14 (CRB-capable) → returns 2, else
+0; the invalid-ID path returns 1 via a protocol check. The execute wrapper
+dispatches probe==2 → CRB (`crb_send` + `GetResponse`), probe==1 → TIS.
+CRB helpers: request-locality loop (assigned check = `loc_state` valid &&
+assigned && **owner field bits 2–4 == 0**, writes `loc_ctrl=1`), sts decode
+(`ctrl_sts` bit0 ERROR → 0xFF, bit1 IDLE → 1), cmd-ready (writes
+`ctrl_req=1` while IDLE, polls until not-IDLE), wait-start-clear (polls
+`ctrl_start`), go-idle (writes `ctrl_req=2`). BIOS never relinquishes the
+CRB locality in these helpers, and descriptor programming stays conditional
+(`cmd_pa==0`, size `0x500` vs chip default `0x800`).
+
+### Live round 2
+
+`214/0x02` via `/dev/tpmrm0` → `rc=0x000` empty in 0.002 s; CRB dump clean
+(`state=0x81` all localities, descriptors `0x800`/`0xfed40080`).
+
+- **Loc0**: properly-formed `GetCapability(COMMANDS)` → `rc=0`, `moreData=0`,
+  TPML count **113**, vendor tail decodes to `200 201 202 203 204 211 213
+  214 216` (212 absent — same hidden-when-locked picture as TIS). `213` →
+  exact baseline. (A `property=0` query returned an anomalous empty
+  count-0/moreData=1 response; noted, not pursued.)
+- **Loc1–3**: all answer `213` with exact baseline from their per-locality
+  buffers (`loc+0x80`). **`loc_state` bits 2–4 are the owner-locality
+  field**: granted states read `0x87`/`0x8b`/`0x8f` for owners 1/2/3, and
+  relinquish returns every locality to `0x81` owner 0. This retroactively
+  explains the §10.53 loc4 latch: `0x93` = owner **4** stuck granted —
+  BIOS's own assigned-check (owner must be 0) then fails for loc0, and the
+  CRB tail (decoded only for the owning locality) goes dark. Loc4 is still
+  avoid-at-all-costs (its CMD_READY never cleared in round 1).
+- **Switchback (headline)**: `214` selector `0x01` via CRB loc0 → `rc=0x000`
+  empty; post-send dump shows TIS restored (`INTF_ID` type 0 selector 0,
+  `INTF_CAPS=0x30000697`, `DID_VID=0x00fc1050`), and TIS health is the exact
+  baseline with **no S3, no driver reload**. `214` semantics are therefore
+  **confirmed in both directions**: selector param 1 = select TIS
+  (`INTF_ID` selector 0), param 2 = select CRB (selector 1) — param =
+  selector + 1. §10.53's open items (a) and (b) are done; (c) is subsumed
+  (the CRB-side send proves sel `0x01` semantics; a healthy-TIS send would
+  only re-confirm a no-op).
+
+**One residue**: post-switchback `INTF_ID = 0x00006100` vs boot
+`0x00086100` — bit19 is `intf_sel_lock` (per the kernel PTP `INTF_ID`
+bitfield: type 0–3, version 4–7, cap_locality 8, cap_tis 13, cap_crb 14,
+selector 17–18, lock 19). Boot: selector 0, **lock 1**. CRB: selector 1,
+lock 0. Post-switchback: selector 0, **lock 0**. So the vendor switch
+bypasses/clears the lock that OS-driver policy is supposed to respect
+(and `0x02` worked from the locked boot state). All commands, caps and
+the `213` payload are byte-identical to boot; whether lock=1 returns on
+reset/S3 was not tested (no suspend was needed or authorized this round).
+
+**Recovery, updated**: from CRB mode there are now two proven exits —
+(1) `214/0x01` via CRB loc0 using raw-MMIO tooling (root + `tpmmmio` +
+`abrmd` stopped), no suspend; (2) S3 (`tpm_re recover`) as before. Exit
+(1) requires leaving the stock driver stack, so the runbook keeps S3
+primary; `AGENTS.md` updated accordingly.
