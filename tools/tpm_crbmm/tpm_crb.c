@@ -440,17 +440,12 @@ static int crb_send(struct tpm_chip *chip, u8 *buf, size_t len)
 	}
 
 	/*
-	 * NPCT75x patch (tpm_crbmm): the first GetCapability after
-	 * SelfTest exceeds the 750 ms TPM_MEDIUM budget on this firmware
-	 * (steady-state invokes take ~1 ms, §10.58). tpm_try_transmit
-	 * computes its poll duration after send() returns, so raising
-	 * it here applies to the in-flight command. GetCapability only;
-	 * other classes keep spec budgets.
+	 * NPCT75x patch (tpm_crbmm): no duration bump. An earlier v3
+	 * variant also raised chip->duration[TPM_MEDIUM] to 15 s for
+	 * GetCapability; the round-8 bisect (§10.61) showed bootstrap is
+	 * clean without it -- the per-invoke CMD_READY write above is the
+	 * operative fix and the bump was inert, so it was dropped.
 	 */
-	if (priv->sm == ACPI_TPM2_MEMORY_MAPPED && len >= 10 &&
-	    be32_to_cpup((__be32 *)(buf + 6)) == TPM2_CC_GET_CAPABILITY)
-		chip->duration[TPM_MEDIUM] = msecs_to_jiffies(15000);
-
 	memcpy_toio(priv->cmd, buf, len);
 
 	/* Make sure that cmd is populated before issuing start. */

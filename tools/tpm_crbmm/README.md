@@ -5,7 +5,7 @@ Out-of-tree build of Debian `linux-6.12.118` `drivers/char/tpm/tpm_crb.c`
 driver can take over this machine's NPCT75x (`MSFT0101:00`, ACPI start
 method 6 MEMORY_MAPPED, `control_address = 0`) **while the chip's INTF_ID
 actually selects CRB** (`214` selector `0x02`, §10.53). Developed and
-live-tested 2026-12-09 (§10.57–§10.59); findings there are authoritative.
+live-tested 2026-12-09 (§10.57–§10.61); findings there are authoritative.
 
 ## Why stock `tpm_crb` cannot do this
 
@@ -15,7 +15,7 @@ live-tested 2026-12-09 (§10.57–§10.59); findings there are authoritative.
    ACPI memory resource; this firmware publishes `control_address = 0`.
 3. Upstream master still refuses method 6 in `crb_acpi_probe()`.
 
-## The three patches (marker comments in `tpm_crb.c`)
+## The patches (marker comments in `tpm_crb.c`)
 
 1. **Accept MEMORY_MAPPED in probe** — remove the `-ENODEV` early-exit;
    gating moves to patch 2's INTF_ID check.
@@ -31,10 +31,11 @@ live-tested 2026-12-09 (§10.57–§10.59); findings there are authoritative.
      ACPI device only when CRB is already selected.
 3. **Distinct driver name** `tpm_crbmm` (the stock `tpm_crb` ACPI driver
    is builtin/registered; same name would collide).
-4. **v3 (`crb_send()`, §10.59):** on the MEMORY_MAPPED path, issue
-   CMD_READY before every invoke (stock does this only for Pluton) and
-   raise the GetCapability poll budget to 15 s. Fixes the post-SelfTest
-   bootstrap timeout (see Live results).
+4. **v3+ (`crb_send()`, §10.59/§10.61):** on the MEMORY_MAPPED path,
+   issue CMD_READY before every invoke (stock does this only for
+   Pluton). Fixes the post-SelfTest bootstrap timeout (see Live
+   results). An earlier v3 also raised the GetCapability poll budget
+   to 15 s; the round-8 bisect showed it inert and it was dropped.
 
 Buffer descriptors are *read* from the chip (firmware/BIOS programmed
 `cmd_pa = rsp_pa = 0xFED40080`, size `0x800`) and mapped as MMIO — exactly
@@ -52,7 +53,7 @@ make -C tools/tpm_crbmm                              # KDIR overridable
 Sources are Debian 6.12.118 (`apt-get source linux`); do not build against
 upstream-master `tpm_crb.c` (post-6.12 APIs differ; modpost will fail).
 
-## Live test results (§10.57/§10.58/§10.59, 2026-12-09)
+## Live test results (§10.57–§10.61, 2026-12-09)
 
 Sequence: `214/0x02` → unbind `tpm_tis` → `insmod tpm_crbmm.ko` → tests →
 `rmmod` → `214/0x01` via raw-MMIO loc0 → rebind `tpm_tis`.
@@ -69,16 +70,27 @@ Sequence: `214/0x02` → unbind `tpm_tis` → `insmod tpm_crbmm.ko` → tests �
   — the slow invoke is specifically the first one *after SelfTest*
   (§10.58). ("Disabling hwrng" in dmesg is the unrelated upstream AMD
   quirk.)
-- **v3 (current source, §10.59):** `crb_send()` now issues CMD_READY
+- **v3 (current source lineage, §10.59):** `crb_send()` issues CMD_READY
   before every invoke on the MEMORY_MAPPED path (timing-logged when
-  slow; failures tolerated) and raises the GetCapability poll budget
-  to 15 s. Bootstrap is now completely clean: no timeout, no
-  field-failure flag, no slow CMD_READY logs (all ≤20 ms; whole probe
-  ~8 ms), `/dev/tpm1` **and** `/dev/tpmrm1` registered, and
-  GetCapability + vendor baselines exact through the resource manager.
-  The CMD_READY *write* evidently re-arms the firmware after SelfTest
-  (the poll itself returns immediately), so the budget bump is likely
-  belt-and-braces — both are retained.
+  slow; failures tolerated). Bootstrap is completely clean: no timeout,
+  no field-failure flag, no slow CMD_READY logs (all ≤20 ms; whole probe
+  ~8 ms), `/dev/tpm1` **and** `/dev/tpmrm1` registered, and GetCapability
+  + vendor baselines exact through the resource manager. The CMD_READY
+  *write* evidently re-arms the firmware after SelfTest (the poll itself
+  returns immediately).
+- **v3a bisect (§10.61, round 8):** v3 as first shipped also raised the
+  GetCapability poll budget to 15 s. Round 8 dropped the bump
+  (CMD_READY-only variant): bootstrap still completely clean (probe
+  ~8 ms, `tpmrm1` registered, 113-command GetCapability + vendor exact).
+  The bump was inert and has been **removed** from the shipped source;
+  the current `tpm_crb.c` is v3a (comment-only difference from the
+  live-tested module, rebuilt clean).
+- **Gate exercise (§10.60/§10.61):** the INTF_ID refusal was live-tested
+  in round 8 by unbinding `tpm_tis` without switching: probe logged
+  `INTF_ID=0x86100 does not select CRB; refusing` and failed `-ENODEV`
+  with no locality write (gate precedes `__crb_request_locality`); chip
+  untouched, rebind immediate. (With `tpm_tis` bound, probe fails even
+  earlier on the MMIO resource claim, §10.60.)
 - After `rmmod` + switchback + `tpm_tis` rebind, the chip may renumber to
   `/dev/tpm1` + `/dev/tpmrm1` (see §10.57; `tpm_re` transport now falls
   back to globbing `tpmrm[0-9]*`).
