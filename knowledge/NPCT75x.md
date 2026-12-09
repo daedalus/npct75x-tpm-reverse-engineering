@@ -3445,4 +3445,53 @@ recorded the risk; user did not authorize it). FUM remains closed
 for the dump objective: write-only pipeline behind unknown auth
 (§10.64).
 
+## 10.72 tpm2_clear (lockout) returns success but is partial on this firmware: NV survives, platform auth still set (2026-12-09)
+
+**Authorization chain.** User asked whether the TPM needs provisioning,
+then said "run tmp2_clear". Exact invocation was put back for
+per-action authorization and user chose bare `tpm2_clear` (defaults:
+authHandle `TPM_RH_LOCKOUT`, empty password auth — man page), TPM2_Clear
+CC 0x126, one send via `/dev/tpmrm0`, abrmd left running.
+
+**Pre-check (LUKS).** Root volume `/dev/nvme0n1p3` inspected first:
+`cryptsetup luksDump` shows a single passphrase keyslot (slot 0) and
+**no tokens**; `systemd-cryptenroll --list` shows no TPM2 slot. The
+root LUKS volume is not TPM-sealed, so even a complete Clear could not
+lock the disk.
+
+**Clear outcome: exit 0, silent — but NV and platform auth untouched.**
+After the send, baseline vendor reads (`204`/`213`/`216`) unchanged
+(expected: config reads, not auth state). Read-only post-checks:
+`handles-persistent` empty (but this was already empty before —
+§10-era record — so not evidence), and `tpm2_nvreadpublic` still lists
+**all three NV indices** (`0x1802006` 16 B,
+`0x1c00002` 861 B, `0x1c0000a` 659 B; attributes/templates identical
+to pre-Clear records). A spec-complete Clear deletes NV indices; this
+firmware's lockout-path Clear evidently does not (or does not run to
+completion and still returns success).
+
+**Auth probe (two attempts, first invalid — marshaling error).** To
+test whether hierarchy auths were reset, user authorized a
+HierarchyControl no-op probe (platform handle, empty PW session,
+enable=YES on already-enabled platform). Attempt 1 used CC `0x146`
+by mistake (correct: `0x121` per `/usr/include/tss2` headers);
+TPM returned `rc=0x95` SIZE (`tpm2_rc_decode`: "structure is the wrong
+size"), baseline verified unchanged — invalid probe, no state change.
+Attempt 2 (corrected CC `0x121`, otherwise byte-identical 32 B
+command) returned **`rc=0x9A2 BAD_AUTH`** in 2 ms.
+
+**Conclusion.** The platform authValue remains non-empty after a
+returning-success lockout-authorized `TPM2_Clear`; NV indices also
+survived. On this unit/firmware the lockout path of Clear is
+**partial**: it does not deliver the spec's auth-reset/NV-deletion
+effects (whether partial implementation or lockout-path semantics is
+unresolved — one unit observation). The FUM gate therefore remains
+exactly as §10.71 left it: platform-authorized Clear (`-c p`) is
+circular (needs the unknown auth), and the only remaining Clear route
+is BIOS physical-presence (setup menu), after which DXE would
+presumably re-install its platform authValue at next POST anyway.
+Provisioning-by-Clear is a dead end for the FUM/dump objective on
+this machine; nothing about the TPM's measurable state changed
+(baseline byte-identical throughout; abrmd restored; TPM healthy).
+
 
