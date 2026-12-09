@@ -271,9 +271,36 @@ static int __crb_request_locality(struct device *dev,
 	return 0;
 }
 
+/*
+ * NPCT75x patch (tpm_crbmm): re-check INTF_ID selection before every
+ * locality request on the MEMORY_MAPPED path. Core tpm_pm_resume() is
+ * a no-op ("BIOS already restored the TPM state"), but this firmware
+ * resets to its TIS boot personality (selector 0, lock 1) across S3
+ * (§10.56/§10.60) while this driver stays bound expecting CRB. Without
+ * the re-check, the first post-resume command polls loc_state for
+ * CRB bits that never match TIS ACCESS semantics and fails with two
+ * opaque requestAccess timeouts. With it, failure is immediate and
+ * self-explaining (-ENODEV + one ratelimited warn), and the check is
+ * stateless: if CRB is ever re-selected while bound, operation
+ * resumes without reload. INTF_ID (offset 0x30) is readable in both
+ * modes on this chip (observed §10.60). The one-time probe gate in
+ * crb_map_io() is unchanged.
+ */
 static int crb_request_locality(struct tpm_chip *chip, int loc)
 {
 	struct crb_priv *priv = dev_get_drvdata(&chip->dev);
+
+	if (priv->sm == ACPI_TPM2_MEMORY_MAPPED && loc == 0 && priv->regs_h) {
+		u32 id_lo = ioread32((const u32 __force __iomem *)
+				     &priv->regs_h->intf_id);
+
+		if ((id_lo & 0xf) != 1 || ((id_lo >> 17) & 0x3) != 1) {
+			dev_warn_ratelimited(&chip->dev,
+				"INTF_ID=%#x no longer selects CRB (post-S3 reset?); failing fast\n",
+				id_lo);
+			return -ENODEV;
+		}
+	}
 
 	return __crb_request_locality(&chip->dev, priv, loc);
 }
