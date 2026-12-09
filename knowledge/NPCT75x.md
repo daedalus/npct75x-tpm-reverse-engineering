@@ -2097,3 +2097,37 @@ no back door. Conclusion extends §10.6 from "cannot be enabled from the
 host" to "the command set does not exist in any public or certified
 source"; the residual unknown is limited to unpublished silicon errata,
 which by definition cannot be enumerated from the host.
+
+## 10.48 This machine's own BIOS flash holds no TPM firmware capsule (2026-12-09)
+
+§7.1 established that the downloaded package BIOS (`IMAGEM47.ROM`,
+M47KT41A) ships the AMI FMP driver shim but **no capsule**. The last
+untested host-side firmware source was *this machine's* flash: DMI
+reports BIOS **M47KT33A**, and the read-only SPI dump
+(`opencode/spi_dump.bin`, 16 MiB) had only ever been raw-string-scanned
+(zero `AMI `, zero DevCap GUID, zero `0x20000200` command headers,
+zero `Nuvoton`/`NPCT` strings — the content sits LZMA-compressed
+inside firmware volumes).
+
+Carving the main FV (offset `0x6F3000`, 7,327,744 B — note: *not*
+byte-identical to the package FV2, different build) and binwalk-
+extracting it yields 28 files / ~111 MB decompressed. Full scan:
+
+* `AMI ` magic: 18 raw hits (17 in `110E58`, 1 in `F24A8`) — all FMP
+  driver code constants; `tpm_re.firmware.scan_ami_capsules()` finds
+  **0 valid capsules** in both files (magic + section-table + both
+  section types required).
+* DevCap container GUID `94599413-…`: **0 hits** in all 111 MB.
+* TPM vendor setup headers (`8001 … 20000200` BE): **0 hits**.
+* FMP protocol GUID `86c77a67-…`: 6 hits, all inside `110E58` — the
+  driver PE (13,967,376 B; package equivalent `111028` is 13,967,280 B,
+  different build, same role).
+
+So this machine's BIOS, exactly like the package BIOS, contains the
+capsule *dispatcher* but no capsule. TPM firmware reaches the chip only
+via external delivery (Lenovo DevCap packages, LVFS capsule, HP
+SoftPaq, Windows Update) — all already inventoried in §10.46. With the
+BIOS-embedded avenue now closed for the actual machine flash, every
+host-side firmware source is exhausted; the remaining path to a dump
+of *this unit's* firmware is unchanged: authorized physical/internal-
+flash extraction (§10.46).

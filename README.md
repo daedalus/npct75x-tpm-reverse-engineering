@@ -404,7 +404,7 @@ See [`knowledge/NPCT75x.md`](knowledge/NPCT75x.md) for detailed observations.
 
 1. ~~What do vendor properties `0x0..0x2` mean?~~ Mostly answered (§10.43–10.44): prop1 is the GetTestResult counter; prop2 (`0x6060`) is static with unknown meaning; prop0 reads 0.
 2. ~~What do vendor commands `0x20000200..0x20000216` do?~~ Characterised (§9, §10.47): setup/erase/write/commit + `NTC2_PreConfig`/`GetConfig` + two short undocumented queries (`0x204`, `0x214`, `0x216`) whose exact semantics remain unknown — **never send them experimentally** (`0x202` short-params and the `0x214` selector sweep each wedged the chip).
-3. Where does the TPM get its firmware? Candidate: the ThinkCentre M75q Gen 2 Flash BIOS Update (`ds547344`, BIOS `M47KT33A`). Support page blocks plain fetches; a direct `download.lenovo.com` URL needs verification. (The firmware images themselves are fully inventoried host-side, §10.46; this is about the BIOS-side delivery path.)
+3. ~~Where does the TPM get its firmware?~~ Answered (§10.46, §10.48): delivery is external (Lenovo DevCap packages / LVFS / HP SoftPaq). This machine's BIOS is M47KT33A (DMI-confirmed); carving + binwalk-extracting its main FV from the SPI dump (~111 MB decompressed) finds the FMP dispatcher shim but **zero capsules and zero DevCap scripts** — same verdict as the package BIOS.
 4. Why is the BIOS measurement log empty?
 5. ~~Does `FIRMWARE_VERSION_2` combine with version 1 into a four-part version?~~ Yes (§10.46): FV1 `0x00070002` + FV2 `0x00020000` = **7.2.2.0**, matching the extracted package image.
 6. What is the PLATFORM authValue? Runtime-only Boot Services record for `f5b640aa…`; absent from NVAR/efivars/AIP/SPI dump (§9.21, §10.38–10.39). The policy route is closed (`AUTH_UNAVAILABLE` vs `BAD_AUTH`).
