@@ -29,12 +29,20 @@ ls -l /dev/tpmmmio
 sudo systemctl stop tpm2-abrmd
 sudo python3 tools/tpm_mmio/locprobe.py all   # TIS: regs + raw-FIFO 213 per locality 0-4
 sudo python3 tools/tpm_mmio/crb_probe.py 0    # CRB: stage 213 in buffer, invoke, read resp
+sudo python3 tools/tpm_mmio/crb2_dump.py x    # read-only MMIO dump (any mode)
+sudo python3 tools/tpm_mmio/crb2_char.py 0 getcapven 213 214sel01  # CRB round-2 probe
 sudo systemctl start tpm2-abrmd               # when finished
 ```
 
 `locprobe.py` mirrors the kernel's `tpm_tis_send_data` bytewise
 (ready-handshake → FIFO bytes → GO → DATA_AVAIL). `crb_probe.py` mirrors
 `tpm_crb` (REQUEST_ACCESS → CMD_READY → buffer → START_INVOKE → response).
+`crb2_char.py` mirrors AMI DXE's CRB helpers (§10.55): assigned-check
+including the `loc_state` owner field (bits 2–4), `ctrl_sts` ERROR check,
+pre-invoke `ctrl_start`-clear wait, GO_IDLE after the response, and it
+refuses locality 4 outright. Its `214sel01` key sends `214` selector
+`0x01` (the CRB→TIS switchback) — a state-changing vendor command, only
+with explicit per-action authorization.
 
 ## Safety
 
@@ -44,5 +52,7 @@ sudo systemctl start tpm2-abrmd               # when finished
 - **Do not probe CRB locality 4**: its CMD_READY never clears on this
   firmware and the attempt latched a CRB error state (`loc_state=0x93`,
   tail registers stop decoding; §10.53). CRB localities 0–3 are fine.
-- A TPM left in CRB mode looks dead to `tpm_tis`; recover with
-  `sudo python3 -m tpm_re recover` (S3). Unload the module afterwards.
+- A TPM left in CRB mode looks dead to `tpm_tis`. Two ways back (§10.55):
+  send `214` selector `0x01` via CRB loc0 with this tooling (confirmed
+  working, no suspend needed), or `sudo python3 -m tpm_re recover` (S3).
+  Unload the module afterwards.
