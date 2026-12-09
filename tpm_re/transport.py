@@ -10,6 +10,7 @@ instead of being reported as a truncated frame.
 
 from __future__ import annotations
 
+import glob
 import os
 import select
 import struct
@@ -49,6 +50,18 @@ class DeviceTransport:
         for candidate in DEFAULT_CANDIDATES:
             if os.path.exists(candidate):
                 return candidate
+        # Fallback for renumbered devices: unbind/rebind cycles (e.g. the
+        # tpm_tis -> tpm_crbmm -> tpm_tis round trip, §10.57) come back as
+        # /dev/tpmrm1 + /dev/tpm1, not 0.  Prefer the lowest resource-
+        # managed node, then the lowest raw node.
+        def _num(path: str) -> int:
+            suffix = path.rsplit("/", 1)[-1].lstrip("tpmrm").lstrip("tpm")
+            return int(suffix) if suffix.isdigit() else 1 << 30
+
+        for pattern in ("/dev/tpmrm[0-9]*", "/dev/tpm[0-9]*"):
+            hits = [p for p in glob.glob(pattern) if os.path.exists(p)]
+            if hits:
+                return sorted(hits, key=_num)[0]
         raise TransportError(
             "no /dev/tpm* device found; this host exposes no kernel TPM"
         )
