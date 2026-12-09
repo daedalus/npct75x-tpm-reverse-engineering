@@ -3532,4 +3532,32 @@ auth-bearing command); the steady-state expectation per
 §10.46/§10.72 is that DXE re-installs its derived platform auth at
 POST.
 
+## 10.74 Post-BIOS-clear auth measured: platform authValue present again (DXE re-installs at POST) (2026-12-09)
+
+**Authorization.** After the Correction (§10.73) recording the
+user-reported BIOS TPM Clear, user authorized re-running the exact
+§10.72 probe in the changed state: one HierarchyControl send
+(CC `0x121`, handle `TPM_RH_PLATFORM 0x4000000C`, empty PW session,
+enable=YES no-op), abrmd stopped during and restarted after. (First
+attempt found `/tmp` wiped by the reboot — script missing, no send
+occurred; script recreated bit-identically and the single authorized
+send executed.)
+
+**Outcome.** Response `rc=0x9A2 BAD_AUTH` in 2 ms; post-send baseline
+byte-identical; TPM healthy. The platform authValue is **non-empty**
+in the booted OS after the BIOS clear.
+
+**Conclusion.** Whatever the BIOS Clear reset during setup, the
+platform authValue present in the OS afterwards is set — consistent
+with DXE re-installing its derived platform auth during POST (§10.46
+mechanism), before the OS ever runs. There is therefore no
+post-clear "empty auth window" reachable from the OS on this
+machine: BIOS Clear → POST re-provisioning → OS sees the gate
+closed, exactly as §10.71/§10.72 left it. Provisioning the platform
+hierarchy into a known/empty state from the host is closed by
+measurement (OS-side lockout Clear partial §10.72; BIOS Clear
+overwritten at POST here). FUM remains closed for the dump
+objective on both established grounds (§10.64 write-only; unknown
+auth gate §§10.71–10.74).
+
 
