@@ -2964,3 +2964,56 @@ must re-switch (`214/0x02`) and re-insmod. A productionized driver
 would need a custom PM-resume that detects the selector flip and
 fails the chip gracefully — out of scope for this lab driver, recorded
 here as the known limitation.
+
+## 10.61 Round 8: INTF_ID gate refusal exercised live; duration-bump bisect — bump inert, dropped (2026-12-09)
+
+**Authorization.** Exact round-8 sequence approved: (A) stop `abrmd`,
+unbind `tpm_tis` while chip still TIS-selected, insmod v3 (gate test),
+`rmmod`, rebind, baseline; (B) `tpmmmio` + dump/baseline; (C) one
+`214/0x02`; (D) unbind `tpm_tis`, insmod v3a (CMD_READY-only, bump
+removed); (E) read-only tests + bound-state dump; (F) `rmmod`, one
+`214/0x01` via raw-MMIO loc0, rebind, baseline/symlinks, unload
+`tpmmmio`, artifacts cleaned, `abrmd` restarted. Fallbacks unused.
+
+**Phase A — gate refusal live.** With `tpm_tis` unbound and the chip
+still TIS-selected (`INTF_ID=0x00086100`), insmod v3 logged:
+
+```
+tpm_crbmm MSFT0101:00: start method MEMORY_MAPPED but INTF_ID=0x86100 does not select CRB; refusing (FIFO driver territory)
+```
+
+probe failed `-ENODEV` (module loaded, device unbound); no locality
+register was touched — the gate precedes `__crb_request_locality`
+(source order verified pre-test). This closes §10.60's unexercised
+branch: with `tpm_tis` bound, probe dies earlier on the MMIO resource
+claim (`-EBUSY`, §10.60); with the resource free but TIS selected, the
+INTF_ID gate refuses. `rmmod` + `tpm_tis` rebind immediate, baseline
+exact, numbering stable (`tpm1`/`tpmrm1`).
+
+**Phase D — v3a bisect.** V3a = v3 minus the GetCapability duration
+bump (15 s), keeping per-invoke CMD_READY. Bootstrap was completely
+clean without the bump: gate pass → `Disabling hwrng` in ~8 ms, no
+timeout, no field-failure flag, no slow-CMD_READY logs, `/dev/tpm1`
+and `/dev/tpmrm1` registered fresh from `tpm_crbmm`. Phase E through
+the RM: full properties correct, `tpm2_getcap commands` = 113 entries,
+vendor `213`/`204`/`216` exact; bound-state MMIO dump confirmed CRB
+descriptors (`cmd_pa=rsp_pa=0xFED40080`, size `0x800`). **The bump was
+inert** — settle-time was never the mechanism; the CMD_READY write
+re-arming the firmware after SelfTest (§10.59) is the sole operative
+fix. Repo `tools/tpm_crbmm/tpm_crb.c` promoted to v3a (source diffed
+against live-tested module: comment-only difference; rebuilt clean,
+vermagic matches).
+
+**Cleanup** as rounds 4–7: switchback `rc=0x000` via raw-MMIO loc0,
+`INTF_ID=0x00006100`, `tpm_tis` rebind, baseline byte-identical,
+modules unloaded, `abrmd` active under the §10.57 local unit override.
+
+**CRB exploration status.** All identified CRB questions are now
+live-closed: switching (unauthenticated `214`, §10.53), transport
+semantics + loc4 dead-end (§10.55/§10.56), kernel driveability
+(§10.57), bootstrap quirk mechanism + minimal fix (§10.58/§10.59),
+gate/resource protection live both ways (§10.60/§10.61), S3 behaviour
+(§10.60), bump bisect (§10.61). Remaining items would need new
+hardware/OS surfaces (Windows MEMORY_MAPPED handling, datasheet) —
+offline-inaccessible. Further "keep exploring CRB mode" rounds should
+motivate a specific new question rather than a standing authorization.
