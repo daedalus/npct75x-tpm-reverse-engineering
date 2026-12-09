@@ -19,8 +19,9 @@ hypothesis, method, verdict, note). Python package: `tpm_re/` (CLI:
      never send crafted/short `0x20000202` chunks (16-byte params wedged the chip).
    - `0x20000211` PreConfig (needs PLATFORM authValue — unknown; state-changing).
    - `0x20000212` LockPreConfig (one-way: locks `CFG_STRUCT` forever).
-   - `0x20000214` selectors `0x01`/`0x02` (`0x02` kills command processing
-     until reset — see recovery below; other 254 selectors return `0x143`).
+   - `0x20000214` selectors `0x01`/`0x02` (PTP interface-select: `0x02`
+     switches TIS→CRB, so the TIS driver sees a dead chip — see §10.53;
+     `0x01` presumably switches back, untested; other 254 selectors `0x143`).
    - `0x2000012f` FieldUpgradeStart alias.
    - Any `Policy*`/`HierarchyChangeAuth`/NV-define sequence that alters auth state.
 3. **Offline-first.** Exhaust host-side sources (binaries, scripts, public
@@ -33,7 +34,9 @@ hypothesis, method, verdict, note). Python package: `tpm_re/` (CLI:
 ## TPM wedge recovery (S3 suspend/resume)
 
 **Symptoms:** writes to `/dev/tpmrm0` return `EINVAL` or `EPIPE` (`BrokenPipeError`),
-reads time out; `tpm2_*` tools fail. Known triggers: `0x20000214` selector `0x02`,
+reads time out; `tpm2_*` tools fail. Known triggers: `0x20000214` selector `0x02`
+(switches the TPM to the CRB interface, which `tpm_tis` cannot drive — the chip
+is alive, see §10.53; raw MMIO then shows CRB layout, `INTF_ID` type=1),
 malformed FUM setup/write (§10.15, §10.51).
 
 **Recovery (proven 2026-11-20 and 2026-12-09, no reboot needed):**

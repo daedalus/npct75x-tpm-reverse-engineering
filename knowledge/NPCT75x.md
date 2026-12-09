@@ -2277,6 +2277,14 @@ broader Nov 19–20 window, not specifically to `214`/`0x02`.
   expose firmware. Order dependence is unresolved: in run 1, `0x02` was sent
   immediately after `0x01`; whether `0x02` alone (clean state) wedges, or
   `0x01` arms a state `0x02` completes, was not tested.
+
+  **Correction (§10.53, 2026-12-09):** the "alternate mode" is the CRB PTP
+  interface — `214/0x02` flips the interface selector TIS→CRB (`INTF_ID`
+  type=1, selector=1); commands answer normally over CRB loc0–3. Sent alone
+  from clean state it suffices (no `0x01` prerequisite). `0x01` is presumably
+  "select TIS" (switchback untested — blocked by a CRB error latch). The
+  "wedge" language elsewhere in §10.15/§10.51 means "TIS driver sees a silent
+  chip", not TPM damage.
 - No public tool sends `214` at all (verified: IBM TSS, wolfTPM, kernel,
   DevCap driver + FMP shim pattern scans, 7 DevCap packages) — it remains the
   only advertised-but-unused vendor command, i.e., the undocumented function
@@ -2346,3 +2354,91 @@ unit's healthy responses (213 `...aaaa`, 204 `0200001a`, 216 empty). On a
 differently-configured NPCT75x only responsiveness (`rc=0x000`), not the
 exact `213` payload, should be treated as the health signal — the mismatch
 path is a heuristic, and a healthy-but-different unit will report wedged.
+
+## 10.53 `214/0x02` switches the PTP interface TIS→CRB — the "wedge" was a mode, not damage (2026-12-09)
+
+**Authorization.** Following an "think outside of the box" brainstorm, the user
+authorized: (1) send `214` selector `0x02`, then scan TIS localities/MMIO in the
+resulting state; (2) while in that state, characterize via CRB (`204` +
+GetCapability, `214` selectors `0x00`/`0x03`, CRB localities 1–4); (3) a
+switchback test sending `214` selector `0x01` via CRB. Item (3) was attempted
+but blocked by an error latch (below) — it is **untested**, not disproved.
+
+**Access path (new tooling, `tools/tpm_mmio/`).** `/dev/mem` is hard-blocked by
+`CONFIG_STRICT_DEVMEM` even for root (`EPERM`; range owned by `MSFT0101:00` in
+iomem), and the platform device exposes no sysfs `resource0`. A minimal
+out-of-tree kernel module (`tpmmmio`: `ioremap(0xFED40000, 0x5000)` behind a
+bounded read/write char device `/dev/tpmmmio`, root-only) provides the window;
+all TIS/CRB protocol logic lives in Python (`locprobe.py`, `crb_probe.py`).
+Module is unsigned (taints kernel while loaded); it was unloaded after the
+experiment. `tpm2-abrmd` was stopped during raw-MMIO phases and restarted
+after. Healthy-chip validation first: raw TIS FIFO `213` sent bytewise
+(mirroring `tpm_tis_send_data`) returns the exact baseline from **all five
+localities** — every locality is grantable when idle, and `213` is not
+locality-gated in TIS mode.
+
+**Healthy PTP identity (`INTF_ID` @ loc+0x30 = `0x00086100`):** interface type
+0 (TIS), version 0, locality-capable, **both TIS-cap and CRB-cap bits set**,
+selector 0, selector-lock bit set. The silicon can speak CRB; firmware merely
+boots it in TIS.
+
+**The send.** `214/0x02` alone from a clean state (baseline `213` immediately
+before; no preceding `0x01`) → `rc=0x000`, empty, 0.002 s. This resolves
+§10.51's order-dependence question: `0x01` is **not** a prerequisite.
+
+**Wedged-state MMIO (pure reads, driver bypassed).** TIS layout collapses:
+`DID_VID`@`0xf00` = `0xffffffff`, `INTF_CAPS` = `0xffffffff`, no TIS locality
+grantable. But a coherent **CRB layout** is present, replicated per locality:
+`INTF_ID` = `0x01027911` (**type 1 = CRB, selector 1**), `INTF_ID2`@`0x34` =
+`0x00fc1050` (VID/DID), and CRB buffer descriptors `cmd_size`@`0x58` =
+`rsp_size`@`0x64` = `0x800`, `cmd_pa`/`rsp_pa` = `0xfed40080`. The control
+registers (`ctrl_req/sts/cancel/start` @`0x40–0x4c`) read `0xffffffff` until a
+CRB locality is requested (`loc_ctrl`@`0x08` = 1 → `loc_state`@`0x00` =
+`0x83` assigned|valid, `ctrl_sts` = `0x02` TPM_IDLE).
+
+**CRB command processing works.** Staging commands at buffer `+0x80` and
+writing `ctrl_start` INVOKE returns normal responses: loc0 `213` → `rc=0x000`,
+exact baseline; `204` → `0200001a`; `214` selectors `0x00`/`0x03` → `rc=0x143`
+(same dispatch as TIS); CRB localities 1–3 → `213` exact baseline. (One
+GetCapability attempt via CRB returned `rc=0x3da` — that command was malformed
+by the probe script, missing the `propertyCount` u32; not a CRB anomaly, and
+not re-run.)
+
+**Loc4 CRB attempt latched an error state.** CRB locality 4: locality granted
+but `ctrl_req` CMD_READY never clears (2 s poll). Afterwards `loc_state` =
+`0x93` (extra bit4) on **all** localities and the CRB tail stopped decoding
+entirely; both authorized `214/0x01` switchback attempts (loc0) then failed at
+the CMD_READY handshake. Whether loc4 CRB is unimplemented or needs different
+handling is unresolved — operationally: **do not probe CRB loc4; do switchback
+tests before any loc4 attempt.**
+
+**Recovery.** S3 suspend/resume (the §10.52 tool) restored TIS: post-resume
+`INTF_ID` = `0x00086100` (selector 0), baseline byte-identical, module
+unloaded, `abrmd` restarted. The `214/0x01` = "select TIS" half of the
+interface-select hypothesis remains **plausible but untested**.
+
+**Corrections to §10.51:** (1) "0x02 wedges command processing" → `0x02`
+switches the PTP interface selector TIS→CRB; the TPM never stopped processing
+commands — the Linux `tpm_tis` driver simply cannot speak CRB. (2) Order
+dependence resolved: `0x02` alone suffices. (3) The "driver-state poisoning"
+alternative is disproved: raw MMIO (no driver involved) shows the TIS register
+layout itself undecoded. (4) In-mode behavior (§10.51 open item c): CRB loc0–3
+answer ordinary commands with identical results; selector dispatch unchanged.
+Caveat: the Nov 2026-11-19 incident (§11) showed the same MMIO-`FF` signature
+but survived cold power cycles and needed external hardware restoration —
+whether that was this same CRB mode latched differently or the separate
+`0x20000202` short-params damage remains unresolved; today's state is
+S3-recoverable and volatile.
+
+**Semantics (updated):** `214` is a PTP interface-select vendor command:
+selector `0x02` = select CRB (confirmed by `INTF_ID` type/selector bits and a
+working CRB command path); selector `0x01` = presumably select TIS (untested —
+switchback attempt blocked by the loc4 error latch). This is the undocumented
+function — but it grants a different *transport*, not data access: every
+command answered over CRB answers identically over TIS. No firmware read-back
+appears through either interface.
+
+**Open (needs fresh per-action authorization):** (a) `214/0x01` switchback via
+CRB loc0 — test **first**, skip loc4 CRB entirely; (b) properly-formed
+GetCapability via CRB; (c) `214/0x01` send from healthy TIS then `INTF_ID`
+read (expect no change) as a cheap selector-semantics confirmation.
