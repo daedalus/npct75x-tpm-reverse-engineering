@@ -7,13 +7,17 @@ patch and extend the marshalling instead of trusting a library.
 Layout reminders
 ----------------
 command  = tag(2) size(4) commandCode(4) handles [authArea params]
-response = tag(2) size(4) responseCode(4) [paramSize(4) if tag==SESSIONS]
-           params [authArea]
+response = tag(2) size(4) responseCode(4) [handles paramSize(4)
+           if tag==SESSIONS] params [authArea]
 
 The asymmetry is real and specified (Part 1): on a *command* the
 authorization area sits between the handle area and the parameter area,
-while on a *response* the parameter area comes first.  This was confirmed
-on the wire against the NPCT75x (see knowledge/NPCT75x.md).
+while on a *response* the handle area (when the command returns handles)
+is followed by parameterSize, the parameter area, then the authArea
+(nonce TPM2B || attrs || hmac TPM2B, with no session-handle field).
+This was confirmed byte-exact against an ESYS capture on the NPCT75x
+(CreatePrimary response: handle 0x80ffffff at offset 10, parameterSize
+467 at offset 14; see knowledge/NPCT75x.md 10.77).
 """
 
 from __future__ import annotations
@@ -179,6 +183,7 @@ class Response:
     rc: int
     params: bytes = b""
     auth_area: bytes = b""
+    handles: tuple[int, ...] = ()
     raw: bytes = field(default=b"", repr=False)
 
     @property
@@ -193,7 +198,20 @@ class Response:
         )
 
 
-def parse_response(data: bytes) -> Response:
+def parse_response(data: bytes, num_handles: int = 0) -> Response:
+    """Parse a response, optionally expecting ``num_handles`` returned handles.
+
+    Callers that know a command returns handles (e.g. CreatePrimary,
+    Load) must pass the count: on a SESSIONS response the handle area
+    precedes parameterSize, so parameterSize sits at
+    ``HEADER_SIZE + 4 * num_handles`` (NPCT75x 10.77).  Handle-less
+    commands keep the historical default of 0.
+
+    The response authArea is ``nonceTPM2B || attrs || hmacTPM2B`` --
+    notably with no session-handle field, unlike a command authArea.
+    """
+    if num_handles < 0:
+        raise WireError(f"num_handles must be >= 0, got {num_handles}")
     if len(data) < HEADER_SIZE:
         raise WireError(f"response shorter than header: {len(data)} bytes")
     tag, size, rc = struct.unpack(">HII", data[:HEADER_SIZE])
@@ -201,12 +219,18 @@ def parse_response(data: bytes) -> Response:
         raise WireError(f"header size {size} != buffer length {len(data)}")
     params = b""
     auth = b""
+    handles: tuple[int, ...] = ()
     if rc == 0:
         if tag == ST_SESSIONS:
-            if len(data) < HEADER_SIZE + 4:
+            handles_end = HEADER_SIZE + 4 * num_handles
+            if len(data) < handles_end + 4:
                 raise WireError("SESSIONS response missing parameterSize")
-            param_size = struct.unpack(">I", data[HEADER_SIZE:HEADER_SIZE + 4])[0]
-            start = HEADER_SIZE + 4
+            handles = tuple(
+                struct.unpack(">I", data[HEADER_SIZE + 4 * i:HEADER_SIZE + 4 * i + 4])[0]
+                for i in range(num_handles)
+            )
+            param_size = struct.unpack(">I", data[handles_end:handles_end + 4])[0]
+            start = handles_end + 4
             if start + param_size > len(data):
                 raise WireError(
                     f"parameterSize {param_size} exceeds response body"
@@ -214,8 +238,13 @@ def parse_response(data: bytes) -> Response:
             params = data[start:start + param_size]
             auth = data[start + param_size:]
         else:
+            if num_handles:
+                raise WireError(
+                    "num_handles given for a non-SESSIONS response"
+                )
             params = data[HEADER_SIZE:]
-    return Response(tag=tag, size=size, rc=rc, params=params, auth_area=auth, raw=data)
+    return Response(tag=tag, size=size, rc=rc, params=params, auth_area=auth,
+                    handles=handles, raw=data)
 
 
 # --------------------------------------------------------------------------

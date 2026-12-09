@@ -54,6 +54,35 @@ class ResponseTests(unittest.TestCase):
         response = wire.parse_response(raw)
         self.assertEqual(response.params, b"\xbe\xef")
         self.assertEqual(response.auth_area, b"\x00\x00\x00\x00")
+        self.assertEqual(response.handles, ())
+
+    def test_sessions_with_returned_handle(self):
+        # NPCT75x 10.77 (ESYS-verified CreatePrimary shape):
+        # tag, size, rc, handle(0x80ffffff), paramSize=2, params,
+        # authArea = nonceTPM2B || attrs || hmacTPM2B (no session handle)
+        auth = wire.tpm2b(b"\x11" * 4) + b"\x01" + wire.tpm2b(b"\x22" * 4)
+        body = wire.u32(0x80FFFFFF) + wire.u32(2) + b"\xbe\xef" + auth
+        raw = wire.u16(wire.ST_SESSIONS) + wire.u32(10 + len(body)) + wire.u32(0) + body
+        response = wire.parse_response(raw, num_handles=1)
+        self.assertEqual(response.handles, (0x80FFFFFF,))
+        self.assertEqual(response.params, b"\xbe\xef")
+        self.assertEqual(response.auth_area, auth)
+        # Without the handle count the same bytes misparse: parameterSize
+        # would be read from the handle word (0x80ffffff) and rejected.
+        with self.assertRaises(wire.WireError):
+            wire.parse_response(raw)
+
+    def test_sessions_handle_count_bounds(self):
+        with self.assertRaises(wire.WireError):
+            wire.parse_response(bytes.fromhex("80020000000e0000000080ffffff"),
+                                num_handles=-1)
+        with self.assertRaises(wire.WireError):
+            # too short to hold handle + parameterSize
+            wire.parse_response(bytes.fromhex("80020000000e0000000080ffffff"),
+                                num_handles=1)
+        with self.assertRaises(wire.WireError):
+            wire.parse_response(bytes.fromhex("80010000000c00000000abcd"),
+                                num_handles=1)
 
     def test_size_mismatch_is_rejected(self):
         with self.assertRaises(wire.WireError):
