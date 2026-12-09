@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """CRB round2 characterization. Usage: crb2_char.py <loc> <cmdkey>...
-cmdkeys: getcap0, getcapven, 213, 214sel01
+cmdkeys: getcap0, getcapven, getcapall, 213, 214sel01
 Mirrors BIOS helpers (F24A8): assigned check incl owner bits2-4, sts ERROR check,
 wait ctrl_start clear PRE-invoke, GO_IDLE after. Never loc4 (guarded)."""
 import os, struct, sys, time
@@ -83,9 +83,17 @@ def crb_send(loc, cmd, label):
 def cmd(cc, params=b""):
     return struct.pack(">HII", 0x8001, 10 + len(params), cc) + params
 
+# TPM2_GetCapability params are (capabilityArea, property, propertyCount) per spec.
+# NOTE (round 3, §10.56): the round-2 definitions had property/propertyCount
+# swapped -- getcap0 was prop=32,count=0 (empty reply) and getcapven was
+# prop=16,count=0x20000200 (whole list). Firmware answered both correctly.
+def getcap(prop, count):
+    return cmd(0x0000017A, struct.pack(">III", 2, prop, count))
+
 CMDS = {
-    "getcap0": cmd(0x0000017A, struct.pack(">III", 2, 32, 0x00000000)),
-    "getcapven": cmd(0x0000017A, struct.pack(">III", 2, 16, 0x20000200)),
+    "getcap0": getcap(0x00000000, 1),
+    "getcapven": getcap(0x20000200, 9),
+    "getcapall": getcap(0x00000000, 200),
     "213": cmd(0x20000213),
     "214sel01": cmd(0x20000214, bytes([0x01])),
 }
@@ -97,10 +105,10 @@ def parse_getcap(resp):
         log(f"  getcap rc={rc:#x}"); return
     more = resp[10]
     if len(resp) >= 22:
-        cap, psz = struct.unpack(">II", resp[11:19])
-        body = resp[19:19 + psz] if len(resp) >= 19 + psz else resp[19:]
+        cap, cnt = struct.unpack(">II", resp[11:19])
+        body = resp[19:19 + 4 * cnt] if len(resp) >= 19 + 4 * cnt else resp[19:]
         ccs = [f"{struct.unpack('>I', body[i:i+4])[0]:#010x}" for i in range(0, len(body) - 3, 4)]
-        log(f"  getcap moreData={more} capArea={cap} paramSize={psz} CCs({len(ccs)}): {' '.join(ccs)}")
+        log(f"  getcap moreData={more} capArea={cap} count={cnt} CCs({len(ccs)}): {' '.join(ccs)}")
 
 loc = int(sys.argv[1]); keys = sys.argv[2:]
 for k in keys:

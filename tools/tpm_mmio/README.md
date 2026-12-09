@@ -31,6 +31,7 @@ sudo python3 tools/tpm_mmio/locprobe.py all   # TIS: regs + raw-FIFO 213 per loc
 sudo python3 tools/tpm_mmio/crb_probe.py 0    # CRB: stage 213 in buffer, invoke, read resp
 sudo python3 tools/tpm_mmio/crb2_dump.py x    # read-only MMIO dump (any mode)
 sudo python3 tools/tpm_mmio/crb2_char.py 0 getcapven 213 214sel01  # CRB round-2 probe
+sudo python3 tools/tpm_mmio/crb2_loc4.py --i-understand-loc4-may-latch  # CRB loc4 probe (§10.56)
 sudo systemctl start tpm2-abrmd               # when finished
 ```
 
@@ -49,10 +50,17 @@ with explicit per-action authorization.
 - Raw MMIO writes talk to the TPM *below* the kernel driver. Respect
   `AGENTS.md`: no state-changing TPM/vendor commands without explicit
   per-action authorization — that includes `214` selectors, however sent.
-- **Do not probe CRB locality 4**: its CMD_READY never clears on this
-  firmware and the attempt latched a CRB error state (`loc_state=0x93`,
-  tail registers stop decoding; §10.53). CRB localities 0–3 are fine.
+- **Do not probe CRB locality 4** (§10.56, definitive): merely requesting
+  it grants and latches owner=4 (`loc_state=0x93` on all localities);
+  its CMD_READY and ctrl_start are never serviced, relinquish is
+  ineffective, and even a `214/0x01` switchback invoked via loc4 is
+  ignored. There is **no in-band exit** from the loc4 latch — only a TPM
+  reset (S3). CRB localities 0–3 are fine. `crb2_loc4.py` is the guarded
+  characterisation probe (explicit flag required; its
+  `--invoke-despite-ready-timeout` mode needs its own per-action
+  authorization naming the exact command).
 - A TPM left in CRB mode looks dead to `tpm_tis`. Two ways back (§10.55):
   send `214` selector `0x01` via CRB loc0 with this tooling (confirmed
-  working, no suspend needed), or `sudo python3 -m tpm_re recover` (S3).
-  Unload the module afterwards.
+  working, no suspend needed — **unless loc4 is latched**, see above), or
+  `sudo python3 -m tpm_re recover` (S3; also restores `INTF_ID` lock=1,
+  §10.56). Unload the module afterwards.
