@@ -2,7 +2,7 @@
 
 Reverse-engineering dossier and offline toolkit for the Nuvoton NPCT75x
 discrete TPM 2.0 (this machine: LPC-attached `MSFT0101:00`, firmware 7.2.2.0).
-Main knowledge base: `knowledge/NPCT75x.md` (§-numbered findings; latest §10.61).
+Main knowledge base: `knowledge/NPCT75x.md` (§-numbered findings; latest §10.62).
 Audit trail of hypotheses: `HYPOTHESES.csv` (append-only, 4 columns:
 hypothesis, method, verdict, note). Python package: `tpm_re/` (CLI:
 `python3 -m tpm_re <subcommand>`). Tests: `tests/` — run

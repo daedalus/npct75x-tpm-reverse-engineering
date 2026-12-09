@@ -3017,3 +3017,63 @@ gate/resource protection live both ways (§10.60/§10.61), S3 behaviour
 hardware/OS surfaces (Windows MEMORY_MAPPED handling, datasheet) —
 offline-inaccessible. Further "keep exploring CRB mode" rounds should
 motivate a specific new question rather than a standing authorization.
+
+## 10.62 V4: stateless INTF_ID re-check makes post-S3 stale-binding fail fast (2026-12-09)
+
+**New specific question (this round's motivation).** §10.60 left one
+engineering item: after S3 the TPM resets to TIS while `tpm_crbmm`
+stays bound (core `tpm_pm_resume()` is a no-op), producing opaque
+`requestAccess` timeouts. §10.60 guessed a production driver would
+need a custom PM-resume detecting the flip. Round 9 tested a simpler
+mechanism: a **stateless per-command re-check** instead of any PM
+callback.
+
+**Offline prep.** (1) Re-checked torvalds/master `tpm_crb.c`
+(2026-12-09): probe still returns `-ENODEV` for MEMORY_MAPPED
+("Should the FIFO driver handle this?") — the MEMORY_MAPPED branches
+in upstream `crb_map_io()`/`crb_send()` remain unreachable, and
+upstream has since converted acpi_driver→platform_driver without
+lifting the refusal. Patch 1 remains necessary. (2) V4 = v3a +
+27-line hunk in `crb_request_locality()`: for MEMORY_MAPPED loc0,
+re-read INTF_ID (offset 0x30, readable in both modes on this chip,
+§10.60) before the locality request; if type≠1 or selector≠1, log a
+ratelimited warn and return `-ENODEV` immediately. Built clean
+against 6.12.118 headers. Design virtues: no PM callback (core
+resume no-op left untouched; unregistering from resume would be
+unsafe), stateless (auto-recovers if CRB is re-selected while bound),
+probe path unchanged.
+
+**Authorization.** Exact round-9 sequence approved: `tpmmmio` +
+abrmd stop + dump/baseline; one `214/0x02`; unbind `tpm_tis`; insmod
+v4; read-only sanity; manual S3 (RTC wakealarm + `echo mem`) with v4
+bound; post-resume dump + one timed read-only attempt via
+`/dev/tpmrm1`; `rmmod`; switchback only if still CRB-selected;
+rebind; baseline/symlinks; cleanup; `abrmd` restart. Fallbacks unused.
+
+**Result — both directions proven.** Normal path: silent re-check,
+bootstrap ~9 ms, getcap + vendor `213`/`204`/`216` exact (no
+regression). Post-S3: `INTF_ID=0x00086100` (TIS lock1, as §10.60);
+the timed attempt failed in **9 ms** total with userspace `ENODEV`
+(errno 19, vs round-7 `ETIME`/0.4 s) and dmesg:
+
+```
+tpm tpm1: INTF_ID=0x86100 no longer selects CRB (post-S3 reset?); failing fast
+```
+
+(twice, from the TCTI init retries; ratelimited thereafter) — and
+**zero** `requestAccess timed out` lines. Cleanup: `rmmod` clean,
+switchback correctly skipped (already TIS), `tpm_tis` rebind
+immediate, baseline byte-identical.
+
+**Refinement of §10.60.** The "custom PM-resume" guess is superseded:
+selector-flip detection belongs in the request-locality path, not PM
+callbacks. The remaining post-S3 limitation is now purely cosmetic
+(chip stays bound-but-failing until `rmmod`/rebind rather than
+unregistering itself) — acceptable for this lab driver, and arguably
+preferable here since the stateless check self-heals on re-selection.
+
+**Repo state:** v4 promoted bit-identical to `tools/tpm_crbmm/`
+(live-tested source == shipped source); README patch list + live
+results updated, upstream-master status re-verified in §10.62. CRB
+mode exploration remains closed beyond this engineering hardening;
+the next round again needs a specific new question.
