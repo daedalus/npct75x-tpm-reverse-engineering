@@ -3560,4 +3560,44 @@ overwritten at POST here). FUM remains closed for the dump
 objective on both established grounds (§10.64 write-only; unknown
 auth gate §§10.71–10.74).
 
+## 10.75 CVE-2025-2884 probe: blocked at step 1 — endorsement hierarchy auth is non-empty (2026-12-09)
+
+**Authorization.** User selected the CVE-2025-2884 avenue from the
+outside-the-box scan, then authorized both trigger variants
+("try both 1 and 2"): exact sequence presented first — endorsement
+CreatePrimary → KEYEDHASH/HMAC key Create+Load → Sign triggers
+(hashAlg `TPM_ALG_NULL` 0x0010, then `0xFFFF`) → FlushContext
+cleanup; abrmd stopped during; hard-fault/power-cycle risk stated.
+
+**Execution: stopped at step 1, nothing else sent.** CreatePrimary
+(CC `0x131`, handle `TPM_RH_ENDORSEMENT 0x4000000C`, empty PW
+session, RSA-2048 EK template as §10.68) returned
+**`rc=0x9A2 BAD_AUTH` in 2 ms**. Per the presented abort rule the
+sequence ended there: no Create/Load/Sign/flush sends occurred, no
+objects were created (`handles-transient` empty), abrmd restarted,
+baseline `204`/`213`/`216` byte-identical.
+
+**New finding.** The endorsement hierarchy behaves differently from
+the storage hierarchies: platform/owner reject CreatePrimary with
+`rc=0x185` hierarchy-not-enabled (§10.68/§10.69), whereas endorsement
+reaches the auth check and fails it — i.e. the hierarchy is enabled
+but its authValue is **not empty-callable** on this unit (OEM
+provisioning of the endorsement hierarchy as well, most
+parsimoniously; a firmware policy-session requirement cannot be
+fully excluded from one rc).
+
+**Consequences.**
+- *CVE-2025-2884 trigger unreachable here:* the `CryptHmacSign` OOB
+  needs a loaded HMAC signing key; creation needs a primary parent;
+  all three parents are now measured unusable from the OS
+  (platform/owner disabled, endorsement auth-gated). `LoadExternal`
+  of a public-only object cannot sign, so it does not substitute.
+  The path reopens only if an endorsement/platform authValue is
+  recovered by other avenues (BIOS capsule reversal, LPC capture —
+  both presented in the scan, neither yet pursued).
+- *CRB `ctrl_cancel`:* the endorsement-CreatePrimary slow command
+  (§10.69's remaining variant) is likewise dead at the same first
+  step — keygen never starts in any transport. Cancel remains
+  untested and, via CreatePrimary, now unreachable on this unit.
+
 
