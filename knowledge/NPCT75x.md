@@ -2801,3 +2801,64 @@ surprises. This closes the last transport question from §10.55 (whether
 `tpm_crb` could be made to work at all); the remaining bootstrap-timeout
 quirk (first-command 750 ms) is the only rough edge, and it is benign
 here because the chip registers anyway and subsequent commands succeed.
+
+**Correction (§10.58, 2026-12-09):** two §10.57 details refined —
+(1) the "Disabling hwrng" dmesg line is the upstream AMD quirk in
+`crb_acpi_add()` (`CONFIG_X86` branch), not a consequence of the
+field-failure flag; (2) the timed-out bootstrap command is not the
+first CRB invoke overall but the first GetCapability *after SelfTest*
+(see §10.58). V1 driver behaviour is unaffected by either correction.
+
+## 10.58 Bootstrap timeout attributed: first post-SelfTest GetCapability; warm-up premise disproved (2026-12-09)
+
+**Authorization.** "Keep exploring the CRB mode." Offline analysis first
+(TPM2 table re-parse + 6.12.118 core source trace + warm-up driver v2
+build), then an exact live sequence authorized: `tpmmmio` + abrmd stop +
+dump; one `214/0x02`; unbind `tpm_tis`; insmod v2 (warm-up); read-only
+tests; `rmmod`; one `214/0x01` via raw-MMIO loc0; rebind; baseline;
+cleanup. Fallbacks unused.
+
+**Warm-up result — premise disproved.** V2's `crbmm_warmup()` issued
+three sacrificial GetCapability invokes (request → CMD_READY → invoke →
+recv → relinquish) in probe, before bootstrap. All three completed in
+~1 ms (`rc=25` = crb_recv length, positive). Early pre-bootstrap invokes
+are *fast*. Bootstrap then reproduced §10.57 exactly: timeout log at
+warm-up-end + 751 ms, "field failure mode", `/dev/tpm1` only. Slow
+invokes are not a cold-switch property that sacrificial invokes absorb.
+
+**Correct attribution (source trace, 6.12.118).**
+`tpm2_get_timeouts()` sends nothing (sets fixed spec values;
+`TPM2_TIMEOUT_A=750`, `TPM_MEDIUM=750`, `TPM_LONG=2000` ms).
+`tpm_chip_start()` = locality + CMD_READY only. `tpm2_auto_startup()`:
+SelfTest (TPM_LONG, 2000 ms) succeeded; then
+`tpm2_get_cc_attrs_tbl()` first calls
+`tpm2_get_tpm_pt(TPM_PT_TOTAL_COMMANDS)` — a GetCapability with the
+750 ms TPM_MEDIUM budget — and *that* is the invoke that times out
+(the "field failure mode" log is this function's error branch,
+`tpm2-cmd.c`). Steady-state contrast: with v2 bound,
+`tpm2_getcap commands` (113 entries, internally paged) completed in
+26 ms total; vendor `213`/`204`/`216` exact. So the first invoke
+immediately after SelfTest uniquely exceeds 750 ms — SelfTest leaves
+this firmware either needing settle time or a fresh CMD_READY before
+the next invoke (mechanisms not yet separated; the core issues
+CMD_READY only in `tpm_chip_start`, never per-command).
+
+**TPM2 table, exact layout** (`actbl3.h`): platform_class u16 @36,
+control_address u64 @40 = 0, start_method u32 @48 = 6; 24-byte trailer
+= TCG log area (min length `0x10000` @64, start `0xbb0bc000` @68).
+Method 6 publishes no ACPI buffer addresses — the loc0-tail descriptors
+(`FED40080`) remain the sole buffer source, as the driver assumes.
+
+**V3 driver (built offline, not yet live-tested).** Based on v1 (warm-up
+dropped): in `crb_send()`, MEMORY_MAPPED path now issues CMD_READY
+before every invoke (stock reserves this for Pluton; slow/failed cases
+logged with elapsed ms for attribution, failure tolerated) and raises
+`chip->duration[TPM_MEDIUM]` to 15 s for GetCapability (core computes
+its poll budget after `send()` returns, so this applies in-flight).
+Builds clean against 6.12.118 headers
+(`/tmp/opencode/tpm_crbmm3/tpm_crbmm.ko`, repo still carries live-proven
+v1 until v3 is tested). Round-6 live test pending authorization.
+
+Round-5 cleanup verified: switchback `rc=0x000`, `INTF_ID=0x00006100`,
+baseline exact, numbering stable at `tpm1`/`tpmrm1` (existing symlinks
+correct), `abrmd` active under the §10.57 local unit override.
