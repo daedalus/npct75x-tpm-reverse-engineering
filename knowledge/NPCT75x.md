@@ -3173,6 +3173,64 @@ the same PLATFORM auth and exposes measurements, not firmware.
 aliasing, CTR reuse/length structure, auth chain, advisories, web).
 Remaining: user-side board inspection (external flash/test pads?) or
 physical extraction hardware. The objective stays blocked on exactly
-that, with no host-side step left to take."""
+that, with no host-side step left to take.
+
+## 10.65 Frontier re-attack II: exhaustive collisions, FU_5 decoded, wolfTPM/wolfSPDM enumerated, DevCapWIN audited (2026-12-09)
+
+**Motivation.** User resumed the dump objective asking again to think
+outside the box. Four further angles were executed to completion
+offline; all closed. No TPM commands sent this round.
+
+**Exhaustive IV/block collision test — none at any granularity.**
+Across all three canonical images (762 chunks): 0 exact IV duplicates;
+0 IV-prefix collisions at 4, 8, or 12 bytes; 0 duplicate aligned
+16-byte ciphertext blocks among 42,672; cross-version chunkwise IV
+XOR takes 251 distinct values (no constant relation). Combined with
+§10.63 (cross-image) and §10.64 (within-image): CTR reuse is excluded
+not just statistically but exhaustively at every granularity available
+to an offline analyst.
+
+**`FU_2.0_7.2.5.1_5.bin` fully decoded — package framing, nothing new.**
+719,668 B, three command-stream segments (8-byte `d901…` headers), each
+exactly: 1× `0x20000200` setup, 3× `0x20000201` erase, 252×
+`0x20000202` write, 1× `0x20000203` commit. Erase ranges are identical
+in all segments and give the update flash map: `[0x8A000,0xA1FFF]`,
+`[0xA2000,0xB9FFF]`, `[0xBA000,0xC0FFF]`. Segment write-params contain
+`sec1`/`sec2`/`sec4` respectively; segment 0 contains all 252 canonical
+chunk IVs verbatim. This is the HP-style package layout of §10.14
+(ciphertext chunks pre-framed as TPM commands), not a capture from this
+unit and not plaintext. Useful residue: the flash-region map above,
+recorded for any future physical-extraction planning.
+
+**Public open-source implementations enumerated — no hidden readback.**
+Fresh clones of wolfTPM and wolfSPDM: the entire public Nuvoton TPM 2.0
+vendor surface is `TPM_CC_NTC2_PreConfig = CC_VEND+0x211` and
+`TPM_CC_NTC2_GetConfig = CC_VEND+0x213` (`wolftpm/tpm2.h:327-328`); the
+tree's FieldUpgrade wrappers are Infineon/ST33, not Nuvoton. wolfSPDM's
+Nuvoton vendor commands are `GET_STS_` (4-byte reply: SPDM spec
+major/minor + SPDMOnly lock byte) and `SPDMONLY` lock/unlock
+(`src/vendor/spdm_nuvoton.c`). No firmware readout exists in the public
+implementations either; SPDM enablement still routes through
+`0x20000211` + PLATFORM auth.
+
+**DevCapWIN host updater audited — no key, no host-side decryption.**
+§10.50's outstanding recommendation executed on
+`opencode/devcapwin/DevCapWINx64.EXE` (159,344 B): imports are
+SHELL32/USER32/KERNEL32 (`CreateFileA`, `DeviceIoControl`) + ADVAPI32
+privilege APIs only; strings show `/CapFile`, a runtime password prompt
+(password supplied externally, cf. `Flash.cmd /pw:%1`), and shutdown
+handling; binary scan finds no AES S-box, no SHA-256 constants, no
+crypto imports. The tool streams the ciphertext CAPFILE to a driver —
+it never possesses key or plaintext, consistent with on-die decryption.
+The sweep's `driver.pe` is separately identified as an EDK2 EFI DXE
+(`"Nuvoton TPM Device"`, `TIS_ERR_*` strings), already objdump-swept,
+with no crypto/password strings.
+
+**Net.** Every avenue named in §10.50–§10.64 has now been executed, not
+just asserted closed: collisions exhaustive, FU package decoded, public
+implementations enumerated, host updater audited. The firmware dump
+remains blocked on exactly two things, both user-side: board inspection
+(external flash / test pads around the NPCT75x) or physical extraction
+hardware.
 
 
