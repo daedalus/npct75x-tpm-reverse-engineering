@@ -3077,3 +3077,54 @@ preferable here since the stateless check self-heals on re-selection.
 results updated, upstream-master status re-verified in §10.62. CRB
 mode exploration remains closed beyond this engineering hardening;
 the next round again needs a specific new question.
+
+## 10.63 Firmware-dump frontier revisited: XOR anomaly explained; CRB descriptors are RO (2026-12-09)
+
+**Motivation.** The user resumed the objective "dump the firmware from
+the TPM" and asked to think outside the box. Two untried host-side
+angles were tested offline/live; both closed cleanly. No FUM/vendor
+state-changing commands were sent (beyond the one authorized
+`214/0x02`+`214/0x01` switch pair in the probe choreography); no boot
+entries armed.
+
+**Cross-version XOR anomaly — explained, no keystream reuse.** The
+canonical payloads (§10.46) XOR to 0.81% identical bytes vs 0.39%
+random (~32σ), which the November sliding-XOR tests (older framings)
+had not seen. Residue analysis mod the 926-byte chunk stride resolved
+it completely: residues 16–19 of every chunk are a **plaintext framing
+field** (`00 00 {01|03} 8a`, chunk address/flag bytes, identical
+across versions by construction; 252 chunks × 4 B ≈ the excess).
+Everywhere else is exactly random (deciles 1–9: 0.33–0.42%; XOR IC
+0.00392; longest identical run 5 B). No two-time pad, no nonce reuse
+— §10.46's conclusion stands, now with the framing bytes identified.
+
+**Legacy flash-read loose end — re-audited, conclusively dead.** The
+first UEFI `tpmflash` deploy had a CPUID ECX/EDX swap bug and the
+README left "corrected image not redeployed" open. Re-audit of the
+physical multi-port probe logs (`TPMFLASHPROBE.TXT`,
+`physical_TPMAGENT.TXT`, 2026-11-25) shows all three candidate pairs
+(AMD `0x598/0x59C`, Intel `0x1618/0x161C`, ALT `0x0E00/0x0E04`) read
+`0xFF` with `setup_tag r=-1` on the real host — the probe tested every
+pair regardless of CPU selection, so the CPUID bug never mattered.
+Ports are not populated/enabled here; a corrected re-boot cannot help.
+
+**CRB descriptor writability probe — RO.** Creative angle: if the
+loc0 tail `ctrl_cmd_pa_low` register accepted writes, the command
+buffer window might be aliasable onto other internal memory. Probe
+(`/tmp/opencode/crb_desc_probe.py`, raw MMIO via `tpmmmio`, locality
+never requested, no invokes): snapshot `cmd_pa_low=0xfed40080`,
+write-back same value (readback same), write `0xfed41080` (+0x1000) →
+**readback `0xfed40080`: the register is read-only**. Restored/verified
+identical; post-probe dump byte-identical; switchback + rebind +
+baseline clean, no wedge, no S3 needed. Descriptor aliasing is closed
+on this firmware (registers are hardware/firmware-locked, consistent
+with the driver reading them as constants).
+
+**Standing conclusion unchanged.** A plaintext dump of this unit's
+on-die firmware still requires physical/internal-flash extraction
+(user-provided hardware) or a key-bearing leak. Remaining user-side
+option not yet exercised: board-level inspection for a companion
+external SPI flash/test pads (falsifies/confirm the on-die assumption
+for this specific board at zero host risk). Host-side, the avenue list
+is now genuinely exhausted.
+
