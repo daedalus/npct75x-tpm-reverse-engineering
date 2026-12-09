@@ -3128,3 +3128,51 @@ external SPI flash/test pads (falsifies/confirm the on-die assumption
 for this specific board at zero host risk). Host-side, the avenue list
 is now genuinely exhausted.
 
+## 10.64 Frontier re-attack: within-image reuse excluded; chunk structure decoded; auth recovery shown orthogonal to dumping (2026-12-09)
+
+**Motivation.** User resumed the dump objective asking to "think
+outside the box." Three new offline angles were tested; all closed.
+No TPM commands sent this round; TPM health verified unchanged.
+
+**Within-image CTR keystream reuse — excluded by direct test.** §10.14
+asserted per-chunk nonces, but the direct test had never been run on
+the canonical payload: if chunk bytes 0–15 were ciphertext (not IV),
+a reused keystream would make chunk-pair XORs structured. Chunk-pair
+XORs (0^1, 0^2, 0^10, 5^9, 100^200, ciphertext region and full-chunk):
+zero fraction 0.22–0.89% (random 0.39%, small-sample noise), XOR IC
+0.00379–0.00401 (random 0.0039) — indistinguishable from random.
+Per-chunk IVs are real; reuse exists neither within nor across images.
+
+**Chunk structure fully decoded (refines §10.63).** The plaintext
+residues 16–19 are a big-endian ciphertext-length field: 906 for all
+full chunks, 394 for the last (232,840 = 251×926 + 414; last chunk
+414 B total). Chunk layout: IV(16) ‖ len_BE32(4) ‖ AES-CTR ciphertext
+(906/394). No tag inside the payload chunk. No exploitable structure
+remains: IVs random per chunk per image, keystream blocks unique.
+
+**The auth subtree is orthogonal to dumping — logical closure.**
+The most tempting remaining host-side rabbit hole is recovering the
+PLATFORM authValue (e.g., by analyzing the producer DXE in the local
+16 MB BIOS dump `opencode/spi_dump.bin` — raw GUID-pattern search:
+0 hits, expected since FV sections are LZMA-compressed; the earlier
+extracted-module search already established the value itself is
+absent). But even complete auth recovery **cannot yield a firmware
+dump**: FUM setup/erase/write/commit is a write-only pipeline at
+every authorization level; no read primitive exists behind auth
+either (§7, §10.46). Auth recovery would only enable write-side
+experiments (a different objective). Chasing it for the dump goal is
+a category error — recorded here to close the subtree permanently.
+
+**Advisory re-check.** SA-001/CVE-2021-32015 (unauthorized NV access)
+affects NPCT75x TPM **1.2** firmware 7.4.0.0 — not this TPM 2.0
+7.2.2.0 unit. SPDM enablement via `NTC2_PreConfig` (0x20000211) needs
+the same PLATFORM auth and exposes measurements, not firmware.
+
+**Net.** Host-side firmware-dump avenues: exhaustively closed
+(command interface, FUM oracle, legacy I/O ports, descriptor
+aliasing, CTR reuse/length structure, auth chain, advisories, web).
+Remaining: user-side board inspection (external flash/test pads?) or
+physical extraction hardware. The objective stays blocked on exactly
+that, with no host-side step left to take."""
+
+
