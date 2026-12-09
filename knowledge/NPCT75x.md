@@ -1883,3 +1883,83 @@ CRTM/firmware chain). PCR[17..22] = `0xFF…` (debug), PCR[11..13,15,16,23]
 question 5 persists.
 
 Session dossier saved to `out/probe_20261209/tpm-dossier.{json,md}` (gitignored).
+
+## 10.44 Vendor prop2 (0x2) characterization (2026-12-09)
+
+Live confirmation of the §10.43 conclusions, strictly read-only:
+
+* **prop0 = 0x00000000** (constant, static).
+* **prop1** = 0x0000DFEB→0x0000DFED over those six samples — still the
+  `GetTestResult` offset-13 diagnostic counter (see §9.18); prop1 remains
+  bursty (+2 events) while prop0/prop2 are static.
+* **prop2** = `0x00006060` (24672), held identical across six consecutive
+  4 s samples (~24 s) in a single capability query batch. It is now
+  confirmed static within a session (the §9.18 "static" observation is
+  extended to 6+ samples with no drift).
+
+**Still absent from the surfaces checked:** `0x6060` does not occur
+anywhere in the 231-byte `GetTestResult` blob (byte scan for `60 60` and
+`4BF0` found nothing) or in the known constant `0x20000204`/`0x20000213`/
+`0x20000216` responses. It also did not appear in the pre-recovery
+baselines (0x4BF0) in any of those surfaces.
+
+**Value history:** `0x00004BF0` (19440) before the 2026-11-19/20 wedge
+recovery → `0x00006060` (24672) since, i.e. exactly one observed change,
+at the recovery boundary. Hypothesis tracking: the original hypothesis
+"Vendor property 0x2 is constant at 19440 (0x4BF0)" is now
+superseded by the new value.
+
+**Meaning:** still unknown. 0x6060 = binary 0110 0000 0110 0000
+(bits 5, 6, 13, 14 set). The toolkit convention (per `tpm_re/caps.py`)
+is to report vendor property values raw without guessing; no further
+identification route was available within read-only constraints.
+
+## 10.45 TPM access verified/restored (2026-12-09) — read-only, no reboot needed
+
+A dedicated access-restoration check was run after a (mistaken) suggestion
+that the TPM was still wedged from the November incident. The historical
+wedge (§10.15, `CHECKPOINT_SUMMARY.md`) is not the current state: **no
+reboot, suspend/resume, driver reload or bus rescan was needed or performed
+in this session** (one `echo 1 > /sys/bus/pci/rescan` attempt was denied by
+permissions and had no effect). Access was already present and is verified
+live:
+
+* **Host/device:** booted 2026-12-04 10:13 -03 (~4d23h uptime), ACPI
+  `MSFT0101:00` bound to `tpm_tis`, sysfs `tpm_version_major = 2`,
+  `/dev/tpm0` (10,224) and `/dev/tpmrm0` (253,65536) present, user in
+  group `tss`. `tpm2-abrmd.service` active since boot (PID 1049) and holds
+  `/dev/tpm0` (fd 5) — userspace access correctly goes via `/dev/tpmrm0`,
+  so the raw device being busy is expected, not a loss of access.
+* **Kernel log:** no `MSFT0101`/`tpm_tis` errors in `dmesg` for this boot.
+* **Full read-only dossier:** `python3 -m tpm_re probe --vendor` completed
+  with exit 0 and an empty `errors` map
+  (`out/restore_20261209/tpm-dossier.{json,md}`, gitignored): identity,
+  algorithms, commands, PCR banks (SHA1/SHA256 0–23), NV indices
+  (`0x01802006`, `0x01C00002`, `0x01C0000A`) and EK certs (SHA-256s match
+  §3) all read successfully. Variable props show `LOCKOUT_COUNTER = 0`,
+  `HR_LOADED = 0`, `HR_PERSISTENT = 0` (persistent avail 14) — not locked.
+* **Clock:** `ReadClock` rc=0x000, `resetCount = 51`, `restartCount = 0`,
+  `safe = 1`, with `time`/`clock` advancing between reads in this session
+  (`time_ms` 1680618656 → 1681389247). Not wedged, not frozen.
+* **Vendor props:** `0x0 = 0x00000000`, `0x1 = 0x0000DFF3` (57331, still
+  climbing in bursts from 57311 at §10.43), `0x2 = 0x00006060` (unchanged,
+  extending §10.44). `GetTestResult` rc=0x000, 231-byte params;
+  the u16 at blob offset 13 (params offset 15) = `0xDFF3`, exactly prop1
+  — the §9.18 correlation still holds live.
+* **NV:** `NV_Read(0x01802006)` empty password → `0x9A2 BAD_AUTH`
+  (expected); NovemberRain digest (`tpm_re/nvauth.py`) → rc=0x000,
+  16 zero bytes. Index is `NO_DA`, so these reads carry no lockout risk.
+* **PCRs (sysfs):** PCR0 SHA-256 =
+  `542A3EE043BFA39BEFA63DF6C3F4848654AEDD9F61CDA9FF05AD6EE391168D95`,
+  matching the §3 baseline; PCR17 = `0xFF…` as before.
+
+**Scope limit:** restored/verified TPM *command* access does not enable a
+firmware dump. There is no TPM read-back command for the on-die firmware
+(§7), and the vendor update commands (`0x20000200-0x20000216`,
+`0x2000012f`) must not be sent experimentally — `0x20000202` with a
+16-byte parameter wedge is exactly what caused the November incident.
+Firmware extraction would require physical/internal-flash access outside
+the TPM command interface, not restored host access.
+
+Net: TPM access is **present and healthy in this boot**; nothing was reset,
+reloaded or rebooted to achieve it.
