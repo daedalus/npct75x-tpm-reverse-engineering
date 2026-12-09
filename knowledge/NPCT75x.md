@@ -1836,3 +1836,50 @@ Four additional host-side read-only avenues were tested during this session, all
 Searched `opencode/spi_dump.bin` (16 MiB) for `f5b640aa-8701-364e-be59-0504efebc417` in LE GUID bytes, BE GUID bytes, mixed dword-swapped, `a440b6f5` alone, and ASCII `f5b640aa`. Zero matches in every encoding. Combined with prior NVAR parsing (606 records, no f5b640aa record) and AIP dump (EFI_NOT_FOUND for all three Nuvoton info types), confirms the AMI-private `f5b640aa` plaintext authValue record is genuinely runtime-only and not persisted anywhere host-side.
 
 All read-only host-side avenues for authValue recovery are now exhausted.
+
+## 10.43 Live hardware re-probe (2026-12-09) — read-only
+
+A strictly read-only live session against `/dev/tpmrm0` (tpm_tis), repeating
+the §9.18 dossier plus targeted correlations. No TPM/FUM/policy/vendor
+state-changing command was sent; the only vendor commands used were the
+documented read-only queries `0x20000213`, `0x20000204`, `0x20000216`.
+
+**Clock / resets.** `ReadClock`: `time` = 1,680,618,656 ms (19.45 d),
+`clock` = 1,679,329,354 ms (19.44 d), `resetCount` = **51** (was 2 at
+§9.18), `restartCount` = 0, `safe` = 1. Roughly 49 resets in 19 days. Both
+millisecond counters are near-equal and ≈19.4 d — they evidently started
+near zero at the 2026-11-19/20 wedge-recovery boundary and kept counting
+across the intervening resets/restarts rather than `time` resetting to a
+small value each boot. (Observation only; no spec claim is made.)
+
+**Vendor prop1 — still the diagnostic counter, still bursty.** Value at
+probe start `0x0000DFD9` (57305); the `GetTestResult` blob's u16 BE field
+at offset 13 read `0xDFD9` in the same session — exact match, re-confirming
+§9.18. A 60-sample 1 Hz run (63.3 s clock span) showed a single **+2 burst
+at ~17 s** and a hold otherwise (57309 → 57311). Long-term: `0x12F2` (4850,
+2026-11-20 post-recovery) → `0xDFDF` (57311) = +52,461 over 19.45 d
+(≈1 increment / 32 s average, but delivered in rare +2 bursts, not steadily).
+
+**Vendor prop2 — stable across resets.** `0x00006060` (24672), unchanged
+since §9.18 despite ~49 resets. It changed exactly once, at the
+wedge-recovery boundary (`0x4BF0` → `0x6060`), and has been static since.
+New evidence (weak) that prop2 is a static/OTP-derived configuration value
+rather than runtime state; meaning still unknown. Prop0 remains `0`.
+
+**Vendor baselines unchanged.** `0x20000213` (GetConfig) =
+`ffffa700fbff7ffffbfffffffbf0ffffaaaa` (Cfg_H=`0xf0`, SPDM enabled,
+isValid/isLocked=`0xaa`); `0x20000204` = `0200001a`; `0x20000216` = empty.
+All `rc=0x000`, byte-identical to §9.18.
+
+**NV health.** `NV_Read(0x01802006)`: empty password → `0x9A2 BAD_AUTH`;
+NovemberRain digest (`tpm_re/nvauth.py`) → SUCCESS, 16 zero bytes —
+unchanged. NV inventory still exactly the three known indices; EK certs
+unchanged (SHA-256s match §3).
+
+**PCRs (this boot).** SHA-256 updateCounter = 242. PCR[0] =
+`542a3ee043bfa39b…` matches the §3 baseline byte-for-byte (deterministic
+CRTM/firmware chain). PCR[17..22] = `0xFF…` (debug), PCR[11..13,15,16,23]
+= `0x00…`. The sysfs BIOS measurement log is still 0 bytes — open
+question 5 persists.
+
+Session dossier saved to `out/probe_20261209/tpm-dossier.{json,md}` (gitignored).
