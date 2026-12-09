@@ -379,6 +379,33 @@ def cmd_vendor_probe(args) -> int:
     return 0
 
 
+def cmd_recover(args) -> int:
+    """Recover a wedged TPM via S3 suspend/resume (see tpm_re/recover.py)."""
+    from . import recover as recover_mod
+
+    def _log(*a):
+        if not args.json:
+            print(*a)
+
+    try:
+        report = recover_mod.recover(
+            tcti=args.tcti, alarm_delay=args.delay,
+            probe_timeout_s=args.timeout,
+            resume_timeout_s=args.resume_timeout,
+            force=args.force, dry_run=args.dry_run,
+            check_only=args.check_only,
+            require_deep=not args.allow_shallow, log=_log)
+    except recover_mod.RecoveryError as exc:
+        if args.json:
+            _json_print({"error": str(exc)})
+        else:
+            print(f"[!] {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        _json_print(report)
+    return int(report["exit_code"])
+
+
 def cmd_fetch(args) -> int:
     result = firmware.fetch(
         args.url, Path(args.out), name=args.name,
@@ -764,6 +791,26 @@ def build_parser() -> argparse.ArgumentParser:
                         "vendor commands that may change TPM state")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_vendor_probe)
+
+    p = sub.add_parser("recover",
+                       help="recover a wedged TPM via one S3 suspend/resume "
+                            "(probes first; suspends only if wedged, or --force)")
+    p.add_argument("--check-only", action="store_true",
+                   help="probe TPM health and exit; never suspend")
+    p.add_argument("--force", action="store_true",
+                   help="suspend even if the TPM currently looks healthy")
+    p.add_argument("--dry-run", action="store_true",
+                   help="print the steps but do not suspend")
+    p.add_argument("--delay", type=int, default=30,
+                   help="RTC wakealarm delay in seconds (default: 30)")
+    p.add_argument("--allow-shallow", action="store_true",
+                   help="do not require deep sleep in mem_sleep (unproven)")
+    p.add_argument("--timeout", type=float, default=5.0,
+                   help="per-command probe timeout in seconds (default: 5)")
+    p.add_argument("--resume-timeout", type=float, default=60.0,
+                   help="seconds to poll for health after resume (default: 60)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_recover)
 
     p = sub.add_parser("fetch", help="download a firmware/BIOS package with a meta record")
     p.add_argument("url")
