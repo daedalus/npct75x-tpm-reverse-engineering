@@ -2031,3 +2031,69 @@ host command interface. The extracted package images above are the
 complete host-side firmware record; they are what the TPM would decrypt
 and execute, obtained from Nuvoton's signed packages rather than read
 back from the die.
+
+## 10.47 SPI/I²C/JTAG "internal commands" hunt — complete negative (2026-12-09)
+
+Tasked to find SPI/JTAG internal (undocumented) commands on the NPCT75x,
+i.e. any low-level command set bypassing the TPM command interface.
+Offline sweep of every reachable source. **There is no such command set.**
+The SPI and I²C slave interfaces implement only the standardized TCG
+PTP/TIS register spaces, and no JTAG/test-access port exists on the
+package. Three authoritative sources agree independently:
+
+* **CC security target** (`st2017.txt` lines 617–622): 28/32 pins are
+  "power and ground, SMBus (I2C), SPI interface, a Physical Presence pin
+  and general purpose I/Os" — every pin accounted for; no TDI/TDO/TCK/TMS,
+  no flash-master pins. SPI = "as defined in [TIS] and [PTP]" (line 209),
+  I²C = "TIS emulation" (line 210).
+* **FIPS 140-3 policy** for this hardware (`140sp5057`, §3): physical
+  ports are exactly SPI Bus, I2C Bus, GPIO, Power Management and Host
+  Interfaces. **FIPS 140-2** (`140sp3187.txt:439`): "The Module does not
+  include a maintenance interface."
+* **Public drivers/models** enumerate the *entire* register space with
+  no vendor extensions (below).
+
+### SPI slave: what exists (standardized, no vendor opcodes)
+
+Framing (PTP, kernel `tpm_tis_spi_main.c`): 1 header byte
+`[R/W(0x80) | len-1]` (max 64-byte burst) + 3-byte address, then data,
+with TPM wait-state polling. Register map (`linux/tpm_ptp.h`, identical
+over SPI and LPC) — per-locality base `locality<<12`: `ACCESS+0x0000`,
+`INT_ENABLE+0x0008`, `INT_VECTOR+0x000C`, `INT_STATUS+0x0010`,
+`INTF_CAPS+0x0014`, `STS+0x0018`, `DATA_FIFO+0x0024`, `INTF_ID+0x0030`;
+global `DID_VID+0x0F00` (NPCT75x: VID `0x1050`, DID `0x00FC`), `RID+0x0F04`.
+That is the complete SPI-accessible space; QEMU's `tpm_tis_spi` NPCT75x
+model and the OpenBMC device trees (`compatible="nuvoton,npct75x",
+"tcg,tpm-tis-i2c"`, Slave address `0x2E`) expose nothing beyond it.
+No flash-read, register-peek, test-mode or vendor SPI opcodes exist in
+any driver, model or the datasheet references (NPCT75x_DS_Rev1.5, cited
+in ANSSI-CC-2018/61, Nuvoton-controlled distribution).
+
+### I²C slave: five registers, all standardized
+
+Linux `tpm_i2c_nuvoton.c` (fetched this session) defines the full I²C
+TIS-emulation protocol: `STS 0x00`, `BURST_COUNT 0x01`, `DATA_FIFO_W 0x20`,
+`DATA_FIFO_R 0x40`, `VID_DID_RID 0x60`. Nothing else is ever addressed.
+
+### JTAG: absent, not merely disabled
+
+The NPCx *service-processor* cousins (NPCM7xx/NPCX) do carry Quad-SPI
+FIU + ARM debug, which makes the question legitimate — but the TPM
+variant bonds out none of it: §10.6's pin arithmetic (32-pin QFN fully
+allocated to power/GND/SPI-or-LPC/I²C/PP/GPIO/RST/CLK) leaves no pins for
+JTAG (4) or a flash master (≥4). The academic record agrees: the
+physical-access thesis using an NPCT75x (fw 7.2.1.0) as test dTPM cites
+JTAG only against SED controllers, and silicon attacks only against
+Infineon SLE66 / ST19 via FIB (Tarnovsky) — no NPCT75x JTAG attack or
+pinout has ever been published because there are no pins to attack.
+
+### Applicability to this machine
+
+Moot regardless: this unit is **LPC-attached** (`platform/MSFT0101:00`,
+`tpm_tis`; no SPI TPM device enumerated). Even the standardized SPI/I²C
+slave interfaces are not host-visible here. The only low-level surface
+is the LPC TIS register space above — the same registers, same commands,
+no back door. Conclusion extends §10.6 from "cannot be enabled from the
+host" to "the command set does not exist in any public or certified
+source"; the residual unknown is limited to unpublished silicon errata,
+which by definition cannot be enumerated from the host.
