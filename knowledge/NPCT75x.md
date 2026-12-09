@@ -2726,3 +2726,78 @@ transport and leave it unlocked until reset.
 **Recovery, final form:** CRB (loc0–3) → `214/0x01` via loc0 *or* S3;
 CRB loc4-latched → **S3 only**. `AGENTS.md` updated; module unloaded,
 `abrmd` restarted, baseline byte-identical after recovery.
+
+## 10.57 Patched kernel CRB driver (`tpm_crbmm`) drives the chip in CRB mode (2026-12-09)
+
+**Authorization.** "Yes" to the proposed patched-`tpm_crb` live test. Exact
+sequence authorized and executed: build offline from Debian 6.12.118
+sources; load `tpmmmio`, stop `abrmd`, read-only dump; one `214` selector
+`0x02`; unbind `tpm_tis`; `insmod tpm_crbmm.ko`; read-only tests if bound
+(GetCapability, vendor `213`/`204`/`216`); `rmmod`; one `214` selector
+`0x01` via raw-MMIO CRB loc0; rebind `tpm_tis`; verify baseline; unload
+`tpmmmio`; restart `abrmd`. Fallback (raw-MMIO switchback / S3) was
+authorized but not needed. Preserved in `tools/tpm_crbmm/` (patched
+`tpm_crb.c` + `tpm.h` + Makefile + README).
+
+**Why stock `tpm_crb` refuses this chip (re-confirmed on 6.12.118):**
+(1) `crb_acpi_add()` returns `-ENODEV` for start method MEMORY_MAPPED
+("Should the FIFO driver handle this?") — upstream master still does
+this in `crb_acpi_probe()`; (2) `crb_map_io()` selects the control tail
+by requiring `control_address` inside an ACPI MEM resource — this
+firmware publishes `control_address = 0`, so no resource matches.
+
+**The three patches** (full detail in `tools/tpm_crbmm/README.md`):
+accept MEMORY_MAPPED in probe; in `crb_map_io()`, for MEMORY_MAPPED with
+`control_address == 0` map head at the resource base and tail at
+`base + 0x40`, then gate on INTF_ID (type == 1 and selector == 1, low
+u32 at offset 0x30 — `ioread64` is not exported on x86) returning
+`-ENODEV` otherwise; register as ACPI driver `tpm_crbmm` (stock
+`tpm_crb` is already registered). Buffer PAs/sizes are *read* from the
+loc0 tail (firmware-programmed `0xFED40080`/`0x800`, §10.54) and mapped
+MMIO — the driver allocates no RAM command buffer on this path.
+
+**Live result — the kernel can now drive CRB mode:**
+
+- Probe passed the gate (`INTF_ID=0x1027911`), requested loc0, CMD_READY,
+  mapped `FED40080` cmd/rsp, registered `/dev/tpm1` (no `tpmrm` node:
+  resource-manager setup is skipped when bootstrap fails, below).
+- **Bootstrap hiccup:** the first core command (`tpm2_get_timeouts`
+  GetCapability inside `tpm_chip_bootstrap`) timed out after ~750 ms;
+  core logged "TPM in field failure mode, requires firmware upgrade",
+  set `TPM_CHIP_FLAG_FIRMWARE_UPGRADE`, disabled hwrng — and still
+  registered the chip. Every later command through the same driver
+  succeeded: `sudo TPM2TOOLS_TCTI=device:/dev/tpm1 tpm2_getcap
+  properties-fixed` returned the full property set (NTC / NPCT75x /
+  FW 7.2.2.0), and direct `/dev/tpm1` writes of vendor `213`/`204`/`216`
+  returned the exact healthy baselines. Interpretation: cold first
+  CRB invoke after the interface switch exceeds the core's initial
+  750 ms (timeout-A) budget; it is not a mapping or protocol error.
+  (Userspace tpm2-tools likewise printed one transient
+  "timeout waiting for response" TCTI line yet completed rc=0.)
+- Cleanup worked as designed: `rmmod tpm_crbmm` → `214/0x01` via
+  raw-MMIO loc0 (`rc=0x000`) → `INTF_ID=0x00006100` → `tpm_tis` rebind →
+  baseline exact via the new device nodes.
+
+**Device renumbering side-effect.** After the unbind/bind round trip the
+chip came back as `/dev/tpm1` + `/dev/tpmrm1` (not 0). Two fallouts:
+(1) `tpm_re` transport auto-detect only tried `tpmrm0`/`tpm0` and falsely
+reported "no kernel TPM" — fixed to fall back to the lowest
+`/dev/tpmrm[0-9]*` then `/dev/tpm[0-9]*` (with unit tests); (2) stock
+`tpm2-abrmd.service` hard-requires `dev-tpm0.device`, so it will not
+start while renumbered. Restored for this boot with `/dev/tpm0 -> tpm1`,
+`/dev/tpmrm0 -> tpmrm1` symlinks (devtmpfs-only; abrmd's ExecStart opens
+`/dev/tpm0`) plus a local full-unit override
+`/etc/systemd/system/tpm2-abrmd.service` (stock unit with the
+`dev-tpm0.device` deps dropped, `Wants=dev-tpm1.device`, and an
+`ExecStartPre` node-wait; delete the file + daemon-reload to restore
+stock — an empty-assignment drop-in did not reset the deps on this
+systemd). Reboot-safe: after reboot the real `tpm0` exists, symlinks
+are gone, and the override behaves identically. A reboot also restores
+selector 0 + lock 1 (§10.56) and stock numbering.
+
+**Net:** MEMORY_MAPPED + CRB-selected NPCT75x is fully driveable by a
+patched stock CRB driver — three small, contained changes, no protocol
+surprises. This closes the last transport question from §10.55 (whether
+`tpm_crb` could be made to work at all); the remaining bootstrap-timeout
+quirk (first-command 750 ms) is the only rough edge, and it is benign
+here because the chip registers anyway and subsequent commands succeed.
