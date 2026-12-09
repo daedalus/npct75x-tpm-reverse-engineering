@@ -1963,3 +1963,71 @@ the TPM command interface, not restored host access.
 
 Net: TPM access is **present and healthy in this boot**; nothing was reset,
 reloaded or rebooted to achieve it.
+
+## 10.46 Firmware image inventory — all host-obtainable versions extracted (2026-12-09)
+
+The resumed objective "dump the firmware from the TPM" was pursued offline
+against every firmware source reachable from the host. Result: the
+firmware **images** are fully extracted for every published version, but a
+read-back **from this unit's on-die flash** remains architecturally
+impossible via the TPM command interface (§7, §10.14, §10.45 scope limit).
+The two must not be conflated.
+
+### Extracted images (encrypted update payloads, 16-byte chunk-header stripped)
+
+Extraction rule (§7.3/§7.4): concatenating the params of each
+`0x20000202` write command minus its 16-byte fixed header
+(`0000001c 00000010 00000010 00000010`). Verified fresh 2026-12-09:
+
+| version | source package | script cmds (setup/erase/write/commit) | payload size | SHA-256 |
+|---|---|---|---|---|
+| 7.2.0.2 | `NuvotonTpmDevCap_7.2.0.2.BIN` (271,586 B, M920 pkg) | 1/3/261/1 | 241,302 B | `9b696c0701537687…` |
+| 7.2.2.0 | `NuvotonTpmDevCap.BIN` (262,902 B, Lenovo v2.0) | 1/3/252/1 | 232,840 B | `6659e5c55beb02bf…` |
+| 7.2.5.1 | `N4OCZNTC7251.cap` → `.devcap.bin` (240,104 B, lvfs) | 1/3/252/1 | 232,840 B | `7bae9f820f511f0a…` |
+
+Files: `out/firmware/npct75x_fw_{7.2.0.2,7.2.2.0,7.2.5.1}.bin` (gitignored
+`out/`). The `npct75x_fw_7.2.5.1.bin` image was extracted this session from
+the lvfs capsule's embedded DevCap script (script starts `8001…20000200`,
+setup target `07 02 05 01` = 7.2.5.1); its SHA-256 `7bae9f82…e140fd` does
+not collide with 7.2.2.0. The older `*_sec1/sec2/sec4.bin` files (225,280 B
+= total flash range `0x8A000..0xC0FFF`) are alternate-framing extracts and
+are superseded by the canonical 16-byte-header extraction above; `sec1`
+agrees with the 7.2.5.1 payload for its first 896 bytes from offset 20
+then diverges (different per-chunk framing), confirming the canonical
+extraction is the consistent one.
+
+### On-chip version correlation
+
+Live fixed properties (§10.43 dossier): `FIRMWARE_VERSION_1 = 0x00070002`
+(7.2), `FIRMWARE_VERSION_2 = 0x00020000` (2.0) — four-part **7.2.2.0**.
+This unit therefore runs exactly the version whose image is extracted
+above (`6659e5c5…b37b42ca16`, §7.3). Cross-vendor identity was already
+proven (§10.14): HP SoftPaq SP111032's 7.2.2.0 payload is byte-identical
+to Lenovo's — all chunk IVs, ciphertexts, 10-byte tags, and the
+setup/commit 256-byte blobs match — so no OEM package holds a
+differently-keyed or plaintext copy.
+
+### Why on-chip readback is still blocked
+
+1. **No read-back command exists.** The vendor set is
+   `0x20000200–0x20000204`, `0x20000211`, `0x20000213`, `0x20000214`,
+   `0x20000216` (+ alias `0x2000012f`): setup/erase/write/commit,
+   config query/set, and two undocumented queries returning 4–13 B /
+   empty. None streams flash (§7). Sending any of them experimentally
+   is prohibited — `0x20000202` (short params) and the `0x20000214`
+   selector sweep each wedged the chip (§10.15, §10.43).
+2. **Payloads are AES-CTR encrypted** (entropy ≈7.998–7.999 bits/byte,
+   no ARM vector table, §7.4). The `NTC_FIELD_UPGRADE` key is
+   manufacturing-installed, obfuscated and clear-zeroized (FIPS 140-3,
+   §10.14); HP/Lenovo/Dell payloads are one global encryption with
+   fixed per-chunk nonces — no reuse, no second key, no plaintext.
+3. **No debug/maintenance port is host-enableable** (§10.6; FIPS/CC
+   agree — no JTAG/SWD/test pins exposed).
+
+A plaintext dump of *this unit's* firmware therefore requires
+**authorized physical/internal-flash extraction** (chip-off read or
+in-circuit probing of the NPCT75x package) — hardware work outside the
+host command interface. The extracted package images above are the
+complete host-side firmware record; they are what the TPM would decrypt
+and execute, obtained from Nuvoton's signed packages rather than read
+back from the die.
