@@ -2,7 +2,7 @@
 
 Reverse-engineering dossier and offline toolkit for the Nuvoton NPCT75x
 discrete TPM 2.0 (this machine: LPC-attached `MSFT0101:00`, firmware 7.2.2.0).
-Main knowledge base: `knowledge/NPCT75x.md` (§-numbered findings; latest §10.51).
+Main knowledge base: `knowledge/NPCT75x.md` (§-numbered findings; latest §10.56).
 Audit trail of hypotheses: `HYPOTHESES.csv` (append-only, 4 columns:
 hypothesis, method, verdict, note). Python package: `tpm_re/` (CLI:
 `python3 -m tpm_re <subcommand>`). Tests: `tests/` — run
@@ -22,7 +22,10 @@ hypothesis, method, verdict, note). Python package: `tpm_re/` (CLI:
    - `0x20000214` selectors `0x01`/`0x02` (PTP interface-select: `0x02`
      switches TIS→CRB, so the TIS driver sees a dead chip; `0x01` switches
      CRB→TIS — both confirmed §10.53/§10.55, switchback also clears
-     `INTF_ID` lock bit19; other 254 selectors `0x143`).
+     `INTF_ID` lock bit19; other 254 selectors `0x143`). **CRB locality 4
+     must never be requested** (§10.56): it latches owner=4 with no
+     in-band exit (CMD_READY/ctrl_start/relinquish all unserviced) — S3
+     is the only way out.
    - `0x2000012f` FieldUpgradeStart alias.
    - Any `Policy*`/`HierarchyChangeAuth`/NV-define sequence that alters auth state.
 3. **Offline-first.** Exhaust host-side sources (binaries, scripts, public
@@ -51,9 +54,11 @@ python3 -m tpm_re recover --check-only    # probe health only (no root, no suspe
 **Alternative for the `214/0x02` case only (§10.55):** if raw-MMIO tooling is
 already loaded (`tools/tpm_mmio/`), sending `214` selector `0x01` via CRB
 loc0 switches back to TIS with no suspend (confirmed 2026-12-09, baseline
-identical; `INTF_ID` lock bit19 reads 0 afterwards). Still a state-changing
-vendor send — needs the same per-action authorization; S3 remains the
-default recovery (works for all wedge causes, no extra tooling).
+identical; `INTF_ID` lock bit19 reads 0 afterwards — **unless CRB loc4 is
+latched** (owner=4), in which case no in-band exit exists and S3 is the
+only recovery, §10.56). Still a state-changing vendor send — needs the
+same per-action authorization; S3 remains the default recovery (works for
+all wedge causes, no extra tooling, and restores lock=1 — §10.56).
 
 Implementation: `tpm_re/recover.py`. It (1) probes the baseline below,
 (2) verifies the platform device is still bound and `deep` is the selected

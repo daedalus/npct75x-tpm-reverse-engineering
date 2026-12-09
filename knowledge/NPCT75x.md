@@ -2619,3 +2619,110 @@ reset/S3 was not tested (no suspend was needed or authorized this round).
 `abrmd` stopped), no suspend; (2) S3 (`tpm_re recover`) as before. Exit
 (1) requires leaving the stock driver stack, so the runbook keeps S3
 primary; `AGENTS.md` updated accordingly.
+
+**Correction (§10.56, 2026-12-09):** the `property=0` "anomaly" above was a
+probe bug — `crb2_char.py` sent `(capability, propertyCount, property)`
+instead of the spec order `(capability, property, propertyCount)`, so the
+empty reply was a correct answer to `count=0`. Firmware GetCapability is
+spec-conformant over both transports. The lock=1-on-reset question is also
+now answered (§10.56): S3/TPM reset restores selector 0 + lock 1.
+
+## 10.56 CRB round 3 — GetCapability anomaly was a probe bug; loc4 definitively unserviced; reset restores selector+lock (2026-12-09)
+
+**Authorization.** "Keep exploring the CRB mode." The exact round was put
+to the user first and authorized: load `tpmmmio`, stop `abrmd`, read-only
+dump; one `214` selector `0x02`; CRB loc0 GetCapability+`213`; careful
+loc4 probe (invoke only if CMD_READY completes); exit via `214/0x01` loc0
+or S3, plus an S3 selector/lock persistence test. When loc4 latched
+exactly as predicted, one further send — `214` selector `0x01` invoked
+via loc4 despite the CMD_READY timeout — was separately authorized by
+name before being attempted. Tooling: fixed `crb2_char.py`, new guarded
+`crb2_loc4.py` (`tools/tpm_mmio/`).
+
+**Pre-state (same Dec-4 boot as §10.55).** `INTF_ID=0x00006100` (selector
+0, lock 0 — the §10.55 switchback residue had persisted ~25 min / the
+whole boot so far), `resetCount=53`, baseline healthy.
+
+### GetCapability "property=0 anomaly" — disproved (probe field swap)
+
+Spec parameter order is `(capabilityArea, property, propertyCount)`. The
+§10.55 probe packed `(capability, propertyCount, property)`, so its
+"property=0" query was actually `property=32, propertyCount=0` — empty +
+`moreData=1` is the *correct* answer — and its "vendor" query was
+`property=16, propertyCount=0x20000200`, hence the full 113-entry list.
+Re-probed read-only over TIS with correct order (`/tmp/opencode/
+getcap_spec.py`):
+
+| query (COMMANDS) | result |
+| --- | --- |
+| `property=0, count=0` | empty, `more=1` (correct: nothing requested) |
+| `property=0, count=1` | 1 entry: `0x0440011F` (NV_UndefineSpaceSpecial; CC entries carry attribute bits above the 11-bit command index — `tpm2_getcap` decode agrees), `more=1` |
+| `property=0, count=32` | 32 entries from `0x11F`, `more=1` |
+| `property=0x120, count=1` | `0x120` (pagination is inclusive of `property`) |
+| `property=0x20000200, count=9` | 9 vendor CCs (`0x22000200…0x20000216`), `more=0` |
+| `property=0x20000213, count=2` | `[213, 214]`, `more=1` (216 remains) |
+
+`TPM_PROPERTIES` and `ALGORITHMS` areas likewise follow spec order
+(`property=0` returns the first entry, `0x100`/`0x0001`). **Firmware
+GetCapability is spec-conformant; there was never an anomaly.** CRB loc0
+re-verified with the fixed probe: `prop=0,count=1` → size 23, `more=1`,
+count 1, `0x0440011F`; `prop=0x20000200,count=9` → 9 CCs, `more=0`;
+`213` exact baseline. Transport equivalence is now demonstrated with
+correctly-formed queries, not just over-count ones.
+
+### CRB loc4 — definitively unserviced, no in-band exit
+
+Careful probe (request → owner poll → `ctrl_sts` gate → pre-invoke wait →
+CMD_READY poll; no invoke on failure):
+
+- **Request alone latches it.** `loc_ctrl=1` at loc4 grants instantly:
+  `loc_state=0x93` (valid|assigned|owner=4), replicated on all five
+  localities; loc4's `loc_sts(+0x0C)=1`, others 0. No command was invoked
+  in this run before the latch was fully formed — the latch is
+  grant-related, not invoke-related (round 1's identical outcome is
+  explained: its probe also aborted pre-invoke at CMD_READY, and its
+  blanket relinquish of all localities was likewise ineffective).
+- **CMD_READY is never serviced for loc4:** `ctrl_req` stuck at 1,
+  `ctrl_sts` stuck at IDLE (2). Loc0–3 clear `ctrl_req` and drop IDLE
+  promptly. (Loc4's tail does decode — `ctrl_sts`/`ctrl_req` read back —
+  but the CRB engine never acts on them.)
+- **Relinquish is ineffective** (`loc_ctrl=2` written at loc4, twice;
+  owner stays 4).
+- **Force-invoke test (separately authorized):** staged `214` selector
+  `0x01` at loc4 buffer and global buffer, wrote `ctrl_start=1` at loc4
+  despite the CMD_READY timeout. `ctrl_start` never cleared, both buffers
+  read `ff…`, `INTF_ID` unchanged (CRB). So `ctrl_start` is equally
+  unserviced for loc4 — there is **no S3-free exit from the loc4 latch**
+  (no relinquish, no owning-locality switchback).
+
+Interpretation: on this firmware the CRB command engine services the
+ctrl tails of localities 0–3 only. Loc4 exists in the ACCESS-directory
+sense (it can be granted and becomes the global owner, which then darkens
+loc0–3 tails per §10.55's owner-decode observation) but its CRB tail is
+not implemented — consistent with loc4 being the TIS/manufacturing
+locality, never a CRB locality in the PTP design (BIOS/kernel CRB paths
+only ever use loc0). **Never request CRB loc4; if latched, S3 only.**
+
+### Selector/lock persistence across reset — answered
+
+The authorized S3 then doubled as the persistence test, with MMIO dumps
+immediately before and after in the same boot:
+
+| | selector | lock (bit19) | owner | `INTF_ID` | resetCount |
+| --- | --- | --- | --- | --- | --- |
+| pre-S3 (CRB, loc4-latched) | 1 (CRB) | 0 | 4 | `0x01027911` | 53 |
+| post-S3 resume | 0 (TIS) | **1** | 0 | `0x00086100` | 54 |
+
+A TPM reset (here: S3 resume) restores the boot personality **selector 0
++ lock 1** regardless of prior CRB/loc4 state; the vendor switch in
+either direction clears the lock until reset. (This also retroactively
+explains §10.55's pre-experiment `0x00086100`: round 1's S3 had already
+restored lock=1 in the same boot.) Note the security shape: `214` needs
+no auth (no handles/sessions in CAP_COMMANDS; sent successfully both via
+plain `/dev/tpmrm0` writes and raw CRB), yet it flips the interface and
+clears `intf_sel_lock` — anyone with TPM command access can switch the
+transport and leave it unlocked until reset.
+
+**Recovery, final form:** CRB (loc0–3) → `214/0x01` via loc0 *or* S3;
+CRB loc4-latched → **S3 only**. `AGENTS.md` updated; module unloaded,
+`abrmd` restarted, baseline byte-identical after recovery.
