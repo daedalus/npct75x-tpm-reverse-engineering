@@ -3306,4 +3306,38 @@ register-level exploration has no remaining writable surface; further
 CRB work would need a new specific question (e.g., cancel semantics),
 not more register surveying.
 
+## 10.68 CRB ctrl_cancel probe attempted: command rejected pre-cancel (platform hierarchy), cancel still untested (2026-12-09)
+
+**Authorization.** User authorized the exact round-15 sequence:
+`tpmmmio` raw-MMIO loc0 invoke of TPM2_CreatePrimary (CC 0x131,
+RSA-2048 template, platform hierarchy `0x4000000B`, attrs
+`0x00030072`) with `CRB_CANCEL_INVOKE` (bit0 @tail+0x48) written at
++300 ms if still in flight; FlushContext cleanup if a primary was
+created; round-10 switch choreography. No other live sends.
+
+**New tail-register data (post-grant).** After REQUEST_ACCESS granted
+(state 0x83, owner 0): `ctrl_req=0`, `ctrl_sts=0x2` (IDLE),
+`ctrl_cancel=0`, `ctrl_start=0`, `ctrl_int_en=0`, `ctrl_int_sts=0`;
+after per-invoke CMD_READY, `ctrl_sts` reads 0x0. Confirms §10.53's
+observation that the tail block is valid only after locality grant,
+now with complete values recorded.
+
+**Outcome: window missed — command rejected in 8 ms.** CreatePrimary
+returned `rc=0x185` (tpm2_rc_decode: "handle(1): hierarchy is not
+enabled or is not correct for the use") with `ctrl_start` already
+clear at +8 ms. The cancel bit was therefore never written, no primary
+was created (no flush needed), and locality relinquished cleanly.
+Small new finding: the **platform hierarchy is not usable for
+CreatePrimary on this unit** (disabled or restricted by OEM policy);
+owner/endorsement hierarchies were not tested with this command.
+
+**Net / retry shape.** `ctrl_cancel` semantics remain untested live —
+this round tested the template's hierarchy handle, not cancel. A retry
+needs fresh per-action authorization because the command bytes change:
+identical probe with `primaryHandle = TPM_RH_OWNER (0x40000001)`
+(owner hierarchy is the remaining plausible CreatePrimary parent).
+Everything else (choreography, timings, flush-on-success) stays as
+authorized here. TPM state after the round: byte-identical baseline,
+no wedge, no S3 needed.
+
 
