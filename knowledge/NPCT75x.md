@@ -4334,3 +4334,78 @@ register item is closed; the last hierarchy unknown is settled.
 `0x80000000`; owner primaries via the chardev resource manager drew
 descending `0x80ffffff…` per §10.77. Handle-allocation base differs
 by path — recorded, not pursued.)
+
+## 10.84 A7 executed: GetTestResult blob is a static record + prop1 counter; STS=0xFF idle phenomenon (2026-12-09)
+
+**Method (raw loc0 FIFO throughout, §10.82).** Two harnesses:
+`a7_gtr_diff.py` (stages S0 baseline / S1 +12 s / S2 after owner
+CreatePrimary+flush / S3 after bad-HMAC CreatePrimary) and
+`a7b_timed.py` (timed samples T0..T+30 s at 15 s spacing, settle-wait
++ retry added after harness desync — see below). Each snapshot:
+`TPM2_GetTestResult` blob + `ReadClock` + vendor props 0..2.
+
+**Blob verdict: static except the prop1 counter field.** All
+successful snapshots (4 in run 1, 3 in run 2) are byte-identical
+225-byte blobs — CreatePrimary, its flush, and a `BAD_AUTH` attempt
+move **no field at all**. The only live field is the u32 at blob
+offset 11 (`0x0000EA93`@60051 in run 1; u16 at offset 13 per §9.18),
+which always equals vendor prop1 in the same snapshot. Between run 1
+S0 and run 2 T0 (~84 s apart, ~50 commands sent in between) prop1
+went 60051 → 60055 (+4); within run 2's T0→T+30 s window it was
+constant while `ReadClock.clock` advanced 41.5 s. So prop1: not a
+ms clock, not command-counted at this granularity (constant across
+CreatePrimary in run 1), increments irregularly at roughly
++1 per ~20 s scale. Tick source still unidentified — same open
+status as §4.1, now with tighter bounds. (Curiosity for the record:
+`ReadClock.restartCount` advanced 1:1 with `clock_ms` deltas across
+samples — NPCT's clock-info layout evidently reuses the tick counter
+there; `safe=0`, `resetCount=0` throughout. Interpreted cautiously:
+layout assumptions, not asserted semantics.)
+
+**STS=0xFF phenomenon (harness-relevant, chip healthy).** Idle STS
+can read `0xFF` (all bits, incl. `DATA_AVAIL`/`DATA_EXPECT`).
+Run 1 S4/S5 and run 2 from T+45 s hit states where STS stuck at
+`0xFF` under a continuously held locality: settle-waits timed out,
+`CMD_READY` writes did not clear it, FIFO reads returned float
+`0xFF`. In every case the TPM was **not** wedged: after relinquish +
+fresh locality request, STS normalized to `0x84` and a raw `213`
+returned the exact baseline (verified live twice). Practical rule
+adopted: on stuck-`0xFF` STS, relinquish and re-request locality
+rather than hammering `CMD_READY`. No S3 was needed at any point;
+post-run baseline byte-identical.
+
+## 10.85 Can firmware be dumped through the MMIO registers? No (2026-12-09)
+
+**Question (user):** dump via the MMIO-mapped registers directly.
+**Answer: no — and as of this round the last untested sub-gap (A4)
+is closed too.**
+
+What the aperture actually is: `0xFED40000` decoded by the LPC bridge
+contains five 0x1000 locality pages of **control/status registers**
+(ACCESS, STS, INT_CANCEL, INT_STATUS, CAPABILITY, INTF_ID, FIFO,
+burst) plus the CRB register block and its host-RAM command/response
+buffers (+0x80, descriptors hardwired `cmd_pa=rsp_pa=0xFED40080`).
+Everything there is *host↔TPM signalling*, not storage: the firmware
+executes from on-die flash that is never mapped into LPC space, the
+TPM is an LPC slave with no bus-master/DMA path to move flash
+contents anywhere, and `DATA_FIFO` is a byte pipe for commands — the
+chip will only ever put command responses there.
+
+Evidence, now complete over `0x0000..0x10000`:
+- §10.70 round 17 swept the original `0x5000` window (5,120 words):
+  97 known registers, 4,493 words `0xFFFFFFFF`, 0 zero words, buffer
+  window all-FF in TIS, 18 anomalies = per-locality register mirrors.
+  No code-like block anywhere.
+- **A4 (this round, `a4_mmio_sweep.py`):** module temporarily rebuilt
+  with `TPM_MMIO_LEN 0x10000` (source reverted after), abrmd stopped,
+  read-only word sweep `0x5000..0x10000`: **11,264 words, all
+  `0xFFFFFFFF`, 0 defined, 0 zero**. Nothing decodes past the
+  aperture; undecoded reads float high exactly as expected.
+  (Sanity: DID_VID@0xf00 read back `0x00fc1050` in the same session.)
+
+So the MMIO map is fully enumerated end-to-end (0x0000–0xFFFF) with
+no firmware-readable surface at any offset — register semantics
+(§10.47), CRB descriptors (§§10.53–10.67), and raw sweeps (§§10.70,
+10.85) all agree. Firmware extraction remains physical-only
+(A1/A2, parked: no physical access to this unit). Register A4 →
+closed (disproved).
