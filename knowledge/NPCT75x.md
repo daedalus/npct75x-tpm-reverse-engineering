@@ -4409,3 +4409,58 @@ no firmware-readable surface at any offset — register semantics
 10.85) all agree. Firmware extraction remains physical-only
 (A1/A2, parked: no physical access to this unit). Register A4 →
 closed (disproved).
+
+## 10.86 Clarified MMIO hypothesis: an internal staging process — tested, none exists (2026-12-09)
+
+**Clarification (user):** not flash mapped into host RAM, but an
+internal TPM process that copies firmware into the registers/buffers
+for the host to read — i.e. an undocumented address/data register
+pair, a buffered readback window, or a command that stages flash
+into the FIFO/CRB response buffer. Tested directly this round
+(raw, abrmd stopped, `tpmmmio` loaded; enumeration harness
+`/tmp/opencode/a86_defined_enum.py`):
+
+**1. Defined-word enumeration (TIS idle, loc0).** Every non-`0xFF`
+word in the page, complete list:
+
+| offset | value | identity |
+|---|---|---|
+| +0x000 | `0xffffff81` | ACCESS (byte + float padding) |
+| +0x008 | `0x0000008f` | INTF_CAPS low word (TIS) |
+| +0x010 | `0x00000083` | locality status (§10.70 anomaly) |
+| +0x014 | `0x30000697` | INTF_CAPS |
+| +0x030 | `0x00006100` | INTF_ID |
+| +0xF00 | `0x00fc1050` | DID_VID |
+| +0xF04 | `0xffffff01` | RID |
+| +0xF90 | `0xffffff00` | reserved/status (§10.70 anomaly) |
+
+Eight words, all documented TIS registers. There is **no
+address-select register, no data port, no buffer window register**
+hiding anywhere in the aperture — and per §10.85 nothing at all
+decodes past `0x5000`. (Loc1–4 pages read all-FF in this idle state;
+their register mirrors appear under locality/CRB conditions per
+§10.70 — state-dependent visibility, not extra storage.)
+
+**2. Write-latch test.** Wrote `0xDEADBEEF` to a float gap (+0x900,
+reads `0xFFFFFFFF`): readback `0xFFFFFFFF` — no latch, no hidden
+storage cell listening. Undecoded space is truly undecoded, for
+writes as well as reads.
+
+**3. Command-triggered staging.** The only buffers the firmware
+itself writes are the FIFO response path and the CRB response
+buffer — both carry *command responses by construction*. The
+complete command surface (§10.46) contains no readback: the three
+safe vendor queries (`213`/`204`/`216`) return fixed 4–18-byte
+values and reject any parameter (`SIZE`, §10.78) — there is no
+offset/length addressing to stage a chunk against; vendor
+properties are three fixed values (§4.1); FUM (`200`–`203`) is
+write-only at every auth level (§10.64). A staging routine would
+have to exist behind one of those, and each is exhaustively
+characterised as fixed-response or write-only.
+
+**Verdict.** No internal process on this chip/firmware copies
+firmware into host-readable registers, buffers, or properties.
+The register map is the standard TIS/CRB set with the entire vendor
+surface living in command space — which is closed. This answers
+the clarified hypothesis in all three of its possible forms.
+Post-run raw `213` exact; module unloaded; abrmd restarted.
