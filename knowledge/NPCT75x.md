@@ -4568,3 +4568,95 @@ readout; extraction remains physical-only (A1/A2 parked), and A6
 (cancel-as-glitch) is the next behavioural probe.
 Safety: raw FIFO only, abrmd stopped for the runs, module
 unloaded and abrmd restarted afterwards.
+
+## 10.88 A6 cancelled-decode: CreatePrimary over CRB with validated handle; session lifecycle; nonce-freshness (2026-12-10)
+
+**Context.** Earlier A6 harness runs failed with `0x984 VALUE (session 1)`
+on `CreatePrimary` and with garbage session handles
+(`0xfaededd7`, `0x9a058255`) returned from `StartAuthSession`. Two
+independent bugs were present in the harness, not in the chip:
+
+1. **CRB response payload offset.** `Crb.invoke`
+   read the response tail at `0x90` (0x80+16) instead of `0x8a`
+   (0x80+10), dropping the first 6 bytes of the payload. The field
+   read as the session handle was really the first 4 bytes of
+   `nonceTPM`; the "handle" therefore appeared random.
+2. **Capability echo read as count.** `parse_handles`
+   read `GetCapability(CAP_HANDLES)` at offset 11 as count, but the
+   response is `moreData(1) || capability(4, echoed) || count(4) ||
+   handles`. The echoed capability (`0x00000001`) was read as
+   count=1, and the real count was read as a bogus handle (= number
+   of loaded objects), producing the earlier "session census"
+   (`count=2, handle 0`) artefact. No sessions ever leaked.
+
+**Method.** Harness `tools/a6_cancel.py` (now tracked), all TPM traffic
+raw loc0 via `/dev/tpmmmio` (standing directive §10.82): stop
+`tpm2-abrmd` → insmod `tpmmmio` → send → relinquish → rmmod → start
+abrmd. `parse_session` now validates: handle
+`0x02000000`..`0x02FFFFFF`, `nonceTPM` size 16..64, response length ≥
+16+n; on mismatch the harness scrubs session slots and retries
+(≤4 attempts). `newsess()` generates a fresh random `nonceCaller`
+per call.
+
+**Nonce-freshness diagnostic (`/tmp/opencode/a6_diag.py`).** Variants:
+- A. HMAC session, fresh random command nonce → `CreatePrimary rc=0`
+  in 2.287s, handle `0x80000000`.
+- B. HMAC session, reuse the `StartAuthSession`
+  `nonceCaller` as the command nonce → `rc=0` in 2.267s.
+- C. Password session (`0x40000009`) → `0x95 SIZE` (expected; not the
+  HMAC path).
+
+Variant B succeeding disproves the nonce-reuse hypothesis for the
+earlier `0x984`. Per TPM 2.0 library spec, the HMAC is
+`HMAC(cpHash || nonceCallerCmd || lastNonceTPM || 0x01)`; this chip accepts
+both a fresh `nonceCallerCmd` and the session-creation `nonceCaller`
+value — consistent with correct behaviour. The nonce-freshness
+hypothesis is **downgraded**: `0x984` came from the garbage handle
+produced by the offset bug, not from nonce reuse. The
+Nonce-freshness rule is not enforced as a freshness check on this
+chip (at least for a single reuse immediately after creation).
+
+**ReadClock constant correction.** `CC_READCLOCK` was `0x17E` in the
+harness; that is `PCR_Read`, which demands a selection parameter and
+returned `0x1DA INSUFFICIENT (parameter 1)`. The corrected constant
+is `0x181`; raw TIS probe: `0x181` → rc=0 (35B), `0x17E` → rc=0x1DA.
+
+**Live A6 cancellation run (`tools/a6_cancel.py`): OK.**
+
+- TIS→CRB switch (`214/0x02`, authorised) → `INTF_ID=0x01027911`,
+  selector=1.
+- `CreatePrimary` ×3 (storage parent, EK, AK) over CRB with validated
+  session handle → rc=0, handles `0x80000000`/`0x80000001`/`0x80000002`,
+  durations 2.322s / 1.745s / 5.397s.
+- `MakeCredential` → blob 68B, secret 256B returned.
+- `ActivateCredential` baseline: 3/3 rc=0, median 0.0736s,
+  credential matches.
+- Cancel sweep: 8 points — 6× `0x909 CANCELED` (at 3.7, 11.0, 22.1,
+  33.1, 44.2, 58.9 ms; `latched=True`, `done=True`), then rc=0 at
+  73.6 ms and 95.7 ms (cancel after completion). Replays rc=0,
+  credential matches; no credential bytes in the CRB data area
+  during cancel; sessions flushed cleanly; transient census stable.
+- Latched-cancel-bleed: cancel completed → next
+  `ReadClock` rc=0 (no bleed).
+- Keygen control: `CreatePrimary` timed 2.309s; cancel at 1.154s →
+  `0x909 CANCELED`; following `CreatePrimary` rc=0 (engine healthy).
+- Final census: `transient=[] sessions=[]`.
+- CRB→TIS switchback (`214/0x01`) → `INTF_ID=0x00006100`, selector 0,
+  lock 0.
+- Baselines byte-identical: `213` =
+  `ffffa700fbff7ffffbfffffffbf0ffffaaaa`, `204` = `0200001a`,
+  `216` empty.
+
+Two earlier failed runs are explained by the two harness bugs above;
+the final run(`harness_rc=0`, 27 RESULT OK lines, no FAIL/SUSPECT)
+is the clean record. The 170+ StartAuthSession invokes in the
+response-read stress (`crb_stress.py`) are consistent with correct
+handling once the payload is read at the right offset; the garbage
+handles seen once (immediately after the forced S3 reset) are treated
+as a one-shot transient, hence the validation+scrub-retry in the
+harness.
+
+**GetCapability layout (corrected).** Response:
+`moreData(1) || capability(4) || count(4) || data`. With zero objects
+the chip returns `count=0` followed by nothing (response length 15+4),
+not a `handle=0` entry.
