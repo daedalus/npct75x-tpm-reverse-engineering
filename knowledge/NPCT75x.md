@@ -4260,3 +4260,37 @@ byte-identical (`213 …aaaa`, `204 0200001a`, `216` empty), no wedge.
 set shrinks to A4 (MMIO beyond `0x5000`), A7 (GetTestResult
 differential), A8 (endorsement valid-session), A5-offline. A1/A2 →
 parked: no physical access to this unit.
+
+## 10.82 Standing directive: bypass the kernel entirely, always (2026-12-09)
+
+**Directive (user, verbatim):** "from now on bypass the kernel entirely
+always." Codified as AGENTS.md Hard Rule 5. Effective immediately for
+all future rounds:
+
+- **No TPM command bytes** travel `/dev/tpm0`, `/dev/tpmrm0`,
+  `tpm2-abrmd`, or ESYS/`tpm2_tools`. The kernel chardev + abrmd stack
+  is out of the loop for every live send, baseline check included.
+- **Standard procedure:** stop abrmd → `insmod
+  tools/tpm_mmio/tpmmmio.ko` → raw loc0 FIFO, bytewise honouring STS
+  (the §10.81 harness pattern, from `tools/tpm_mmio/locprobe.py`) →
+  relinquish locality → `rmmod` → restart abrmd. Health verification
+  is a raw control send (bare `213`/`204`/`216`), not a chardev read.
+- **Sole exception (explicit, narrow):** `tpm_re recover`'s built-in
+  pre/post health probe still uses the kernel chardev — it is
+  recovery tooling, not probe traffic — and S3 suspend is power
+  management, not TPM traffic. If that exception ever matters, port
+  the probe to the raw path rather than widening it.
+
+**Why:** the kernel path forced §10.78's `BAD_TAG` attribution to be
+argued rather than observed; §10.81's raw control settled it in one
+run. Raw FIFO also exposes STS/locality state the chardev abstracts
+away, and it is the only path that makes A4 (MMIO beyond `0x5000`)
+possible at all.
+
+**Consequence for the register (§10.79):** A8's cheapest test was
+written as `tpm2_createek` (ESYS) — superseded. Under this directive
+A8 becomes a raw HMAC-session CreatePrimary under
+`TPM_RH_ENDORSEMENT=0x4000000B`, reusing the §10.77 machinery
+(`cve2884_probe2.py` chassis, full outsideInfo+creationPCR tail).
+A7 (GetTestResult sampling) and A4 are raw-native already. Nothing
+else in the register changes.

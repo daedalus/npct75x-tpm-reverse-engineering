@@ -2,7 +2,7 @@
 
 Reverse-engineering dossier and offline toolkit for the Nuvoton NPCT75x
 discrete TPM 2.0 (this machine: LPC-attached `MSFT0101:00`, firmware 7.2.2.0).
-Main knowledge base: `knowledge/NPCT75x.md` (§-numbered findings; latest §10.75).
+Main knowledge base: `knowledge/NPCT75x.md` (§-numbered findings; latest §10.82).
 Audit trail of hypotheses: `HYPOTHESES.csv` (append-only, 4 columns:
 hypothesis, method, verdict, note). Python package: `tpm_re/` (CLI:
 `python3 -m tpm_re <subcommand>`). Tests: `tests/` — run
@@ -34,6 +34,16 @@ hypothesis, method, verdict, note). Python package: `tpm_re/` (CLI:
    explicit authorization for that action.
 4. **No stdout pipes for probe logs.** A broken pipe once destroyed an entire
    sweep's results (§10.15). Log to a file, flush/fsync per record.
+5. **Bypass the kernel entirely — always (standing directive 2026-12-09,
+   §10.82).** No TPM command bytes travel `/dev/tpm0`, `/dev/tpmrm0`,
+   `tpm2-abrmd`, or the ESYS/`tpm2_tools` path. All live sends go raw:
+   stop `tpm2-abrmd`, load `tools/tpm_mmio/tpmmmio.ko`, drive locality 0
+   FIFO bytewise honouring STS (`tools/tpm_mmio/locprobe.py` pattern),
+   relinquish, unload, restart abrmd. Rationale: kernel mediation cost a
+   full round of ambiguity (§10.78→§10.81) and hides STS/locality state.
+   Sole exception: `tpm_re recover`'s built-in pre/post health probe
+   (recovery tooling, not probe traffic) and the S3 suspend itself
+   (power management, not TPM traffic).
 
 ## TPM wedge recovery (S3 suspend/resume)
 
