@@ -1,3 +1,28 @@
+## 10.90 B11 executed: SA-006/VRT0010 CONFIRMED — stale external-object Name survives slot reuse into ActivateCredential integrity (2026-12-10)
+
+**Trigger.** SA-006 (High, CVE-2026-6726): NPCT7xx FW < 7.2.4.1 incl. this unit's 7.2.2.0 — falsified TPM keys via TCG VRT0010 object-slot reuse. Harnesses: `tools/b11_slotreuse.py` (v3) + `tools/b11_v4.py` (discriminators), TIS loc0 FIFO, one module-load session per run, cleanup verified both runs (baselines byte-identical: 213 `ffffa700fbff7ffffbfffffffbf0ffffaaaa`, 204 `0200001a`, 216 empty). Offline negative control: `/tmp/opencode/b11_sim_rehearse.py` vs libtpms 0.9.2 (A5 chassis).
+
+**Marshaling ground truth established en route** (libtpms 0.9.2 descriptors + Part 3 spec, sim-verified before chip):
+- `TPM2_LoadExternal` (0x167) params = `inPrivate TPM2B_SENSITIVE || inPublic TPM2B_PUBLIC || hierarchy`. Omitting inPrivate yields `SIZE(param 1)`. External public-only objects **must have scheme = TPM_ALG_NULL** (else `0x2d2 SCHEME(param 2)`), with fixedTPM/fixedParent/sensitiveDataOrigin CLEAR (used attrs 0x420 = userWithAuth|sign).
+- `TPM2_HashSequenceStart` is **0x186** (0x182 is PCR_Extend — the initial AUTH_MISSING / VALUE(handle 1) detour on both chip and sim was PCR_Extend rejecting our frames). Params = `auth TPM2B_AUTH || hashAlg`; no session needed (rc=0 chip and sim).
+- Sequence objects: nameAlg=NULL ⇒ session cpHash Name = Empty Buffer (both firmwares); `ReadPublic` on a seq handle → `0x184 VALUE(handle 1)`.
+
+**Slot reuse.** LoadExternal(attacker-generated falsified RSA public) → FlushContext → HashSequenceStart reuses the freed slot — confirmed in both layouts: falsified at 0x80000002 (EK+AK loaded) and falsified loaded first at 0x80000000 (advisory-literal slot 0). Probe outcomes identical in both phases.
+
+**Probe matrix** (cred bound by MakeCredential; AC ak = reused seq handle; two name inputs: blob-binding name / session-auth cpHash name):
+
+| Test | blob name | cpHash name | chip 7.2.2.0 | libtpms 0.9.2 |
+|---|---|---|---|---|
+| ATTACK | falsified | falsified | `0x9a2 BAD_AUTH(s1)` | `0x9a2 BAD_AUTH(s1)` |
+| PROBE | falsified | empty | **rc=0, secret recovered** | `0x1df INTEGRITY(p1)` |
+| C3′ | empty | empty | `0x1df INTEGRITY(p1)` | rc=0, secret recovered |
+
+**Interpretation.** Session cpHash uses the Empty Name on both firmwares (seq object, nameAlg NULL). Credential integrity/decryption name: **the chip uses the stale falsified Name** left in the reused slot; libtpms uses Empty. PROBE on chip therefore passes auth (empty cpHash — ATTACK's `BAD_AUTH` proves cpHash ≠ falsified) *and* integrity (stale falsified — C3′'s `INTEGRITY` failure proves integrity ≠ empty), returning the attacker-chosen credential: the VRT0010 primitive. A credential/attestation can thus be bound to a falsified AK this TPM never generated — fraudulent attestations per SA-006. **SA-006 confirmed present on FW 7.2.2.0** (both slot 0 and slot 2). C1 honest AC (real AK, same session) rc=0 with exact credential recovery validates the harness end-to-end. Fix per advisory: FW ≥ 7.2.4.1 (not applied; no update path attempted).
+
+**Side finding — NPCT sessions-response layout.** ActivateCredential responses (186 B for a 32 B credential): `hdr(10) || parameterSize u32(=34) || params || authArea`, authArea entries **without** sessionHandle — `[nonceTPM TPM2B][attrs][hmac TPM2B]` ×2 = 69 B each (parsed exactly to end-of-buffer on 3/3 responses). The spec layout (authorizationSize first, handled entries before params) does **not** hold for this firmware's AC responses; the fixed offset‑14 parse (§10.88) is correct here. CreatePrimary responses differ (handle at +10, as a6 parses) — layout appears handle‑out‑dependent; mechanism TBD.
+
+**B9 archival** (folded into the v3 session): 1000× GetRandom(16) — 1000/1000 returned, all unique (`/tmp/opencode/b11_slotreuse.json`). Offline structure tests (counter/CTR/repeat) remain pending.
+
 ## 10.89 A9 executed (partial): capability census + response-shape diff; prop1 and nonceTPM verdicts; new-avenues register B (2026-12-10)
 
 **Trigger.** "Open new avenues, be creative" — audit of §10.79 found A3 (hashAlg siblings) still the only deliberately-open live thread. This round ran a read-only/transient batch (`/tmp/opencode/a9_probe.py`, `a9_probe2.py`; abrmd stopped, `tpmmmio` loaded, TIS loc0 FIFO, cleanup verified: module unloaded, abrmd active) plus offline shape-diff analysis vs libtpms 0.9.2 (A5 chassis, `tools/a5_diff.py`).
@@ -30,7 +55,8 @@
 | B6 | TIS localities 1–3: claim loc1/2/3 pages (+0x1000/+0x2000/+0x3000), GetCapability + PCR_Read of locality PCRs (debug PCRs 17–23 per locality). **Loc4 never** (§10.56 latch) | one MMIO session | medium‑low; wedge→S3; needs explicit go |
 | B7 | State persistence: HMAC session + loaded object across S3 (reuse post‑resume without re‑auth); ContextSave/Load tamper differential vs libtpms | ContextSave part offline‑first; S3 part needs go | S3‑adjacent |
 | B8 | RSA private‑op timing oracle: AC duration was rock‑stable 73.6 ms (±0.05 ms, n=3 — suspiciously quantized); widen to Sign/Decrypt duration‑vs‑input distributions (OAEP reject timing) | fold measurement into B2 session | transient key |
-| B9 | GetRandom structure: 1000× GetRandom(16) archival sample + offline structure tests (counter/CTR/repeat) | fold into B1 session if slot free | read‑only |
+| B9 | GetRandom structure: 1000× GetRandom(16) archival sample **COLLECTED (§10.90, v3 session: 1000/1000 returned, all unique, `/tmp/opencode/b11_slotreuse.json`)** + offline structure tests (counter/CTR/repeat) still pending | offline tests | read‑only |
+| B11 | ~~SA‑006 falsified‑key slot‑reuse (VRT0010)~~ **EXECUTED (§10.90): CONFIRMED vulnerable on FW 7.2.2.0 — PROBE (falsified‑bound blob, empty‑name auth) recovers secret via reused seq slot; libtpms mirror‑image. Closed.** | done | transient objects only |
 
 Pruned explicitly: “COMMANDS attribute bits decode” (B9 draft) — closed by the byte‑identical diff; numeric PCR8 PCR_PROPERTIES byte diff (0xF1 vs 0x81) parked as Frontier trivia. Parked behind A2 auth: FUM chosen‑ciphertext oracle (per‑chunk decrypt is live before commit signature check, §10.64/§10.71 — only reachable in update mode). Parked on hardware: cross‑unit/variant comparison (vendor command count 9 hints at firmware‑variant surface differences).
 
