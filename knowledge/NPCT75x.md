@@ -4464,3 +4464,107 @@ The register map is the standard TIS/CRB set with the entire vendor
 surface living in command space — which is closed. This answers
 the clarified hypothesis in all three of its possible forms.
 Post-run raw `213` exact; module unloaded; abrmd restarted.
+
+## 10.87 A5: differential parser/validation corpus vs libtpms — no divergence (2026-12-10)
+
+**Goal.** With the register map (§§10.85–10.86) and the command
+surface (§10.46) closed, the remaining host-side lever was
+behavioural: drive the chip's command parser and parameter
+validator with deliberately malformed and edge-case inputs and
+compare every return code against a reference implementation.
+A deviation would fingerprint a hand-rolled or forked TPM stack
+(and possibly expose an unexpected code path); a clean sweep
+characterises the firmware as spec-conformant on this surface.
+
+**Method.** Harness `tools/a5_diff.py` (now tracked).
+
+- **Reference:** libtpms 0.9.2 in-process via ctypes
+  (`TPMLIB_RegisterCallbacks` + `TPMLIB_MainInit`), ephemeral
+  manufacture. NVRAM callbacks return libc-`malloc`'d buffers
+  (libtpms frees them itself), `TPM_RETRY (0x800)` means "no
+  file". Startup (SU_CLEAR) and SelfTest both `rc=0`.
+- **Device:** identical bytes over raw loc0 FIFO via
+  `/dev/tpmmmio` (abrmd stopped, module loaded), bytewise STS
+  handshake (`locprobe.py` pattern), §10.84 heal before every
+  command, logs to a file with fsync per record (Hard Rule 4).
+- **Corpus, 53 items:** 33 plain commands plus 20
+  `CreatePrimary` variants under a real HMAC session
+  (`StartAuthSession` RH_NULL/RH_NULL, SHA-256, empty sessionKey;
+  `cpHash = SHA256(cc ‖ handle ‖ params)`, HMAC key = entity
+  authValue = empty).
+  - plain: GetCapability over caps `0..8`, `0x100`,
+    `0x80000000`; count `0`/`0xFFFF`; truncated parameter area;
+    ReadClock / GetTestResult garbage; SelfTest(`2`); Startup
+    again; GetRandom `0`/`0xFFFF`; PCR_Read bad hashAlg,
+    3-byte-FF selection, `0xFFFF` count; NV_ReadPublic bad index;
+    FlushContext `0xDEADBEEF`; StartAuthSession variants (bad
+    type, bad hash, bad sym, nonce lengths 0 and 33, bad bind,
+    tpmKey=owner) and a valid control.
+  - hmac: CreatePrimary under owner with RSA type/nameAlg/keybits
+    `0/1024/2048/4096/0xFFFF`, exponent 3, sym keybits/mode
+    `0xFFFF`, scheme `0xFFFF`, attrs all-ones and sign-bit; ECC
+    curve `0xFFFF`, kdf `0xFFFF`/NULL, scheme `0xFFFF`/NULL, and
+    a valid control.
+- **Comparison:** return codes normalised; format-one codes mask
+  the parameter/handle-number bits (8–11) so both sides match when
+  they merely blame different parameters.
+
+**Result.** Two consecutive full runs, identical output:
+
+    SUMMARY total=53 diffs=1 ['getcap-cap0x100']
+
+The single divergence is GetCapability(`0x100`, the vendor
+property capability): libtpms returns `TPM_RC_VALUE(param 1)`
+(unknown capability), the NPCT75x returns `SUCCESS` with its
+three vendor properties (`0x20000204/213/216`, §4.1). Expected:
+the vendor capability is a Nuvoton extension the reference has no
+reason to implement. Every malformed input produced the same rc
+semantics on both sides — e.g. `rsa-keybits0` and
+`rsa-keybits4096` both `VALUE(param 2)`, `ecc-curveFFFF` both
+`CURVE(param 2)`, SAS with bad type/hash/sym identical, flush of
+`0xDEADBEEF` identical.
+
+**Controls.** All items that must succeed do succeed on both
+sides: `rsa-valid-control` (2048), `rsa-keybits1024`,
+`ecc-valid-control`, `ecc-kdfNULL`, `ecc-schemeNULL`,
+`sas-valid-control` → `SUCCESS`.
+
+**Methodology caveat (worth keeping).** The first runs were
+meaningless. A wrong `TPMT_RSA_SCHEME`/`TPMT_ECC_SCHEME`/
+`TPMT_KDF_SCHEME` union encoding (emitting the details field even
+when the selector is `TPM_ALG_NULL`) made *both* sides reject the
+"valid" controls identically, and the diff still reported MATCH.
+Differential testing proves absence of divergence, not absolute
+correctness — a malformed control hides template bugs. Ground
+truth was captured from `tpm2-tools CreatePrimary` against swtpm
+(`SWTPM_IO_Read` trace) and matched byte-for-byte:
+
+| template | bytes (26 B each) |
+|---|---|
+| RSA | `0001 000b 00030072 0000 0006 0080 0043 0010 0800 00000000 0000` |
+| ECC | `0023 000b 00030072 0000 0006 0080 0043 0010 0003 0010 0000 0000` |
+
+Two subtleties fall out: (a) a NULL scheme serialises to its two
+bytes alone — the details field exists only for non-NULL
+selectors; (b) the empty ECC `unique` is **4** zero bytes, not
+the spec-minimal 2 — libtpms rejects the 24-byte form with
+`SIZE(param 2)`, and swtpm emits the 4-byte form, which the
+reference accepts (`rc=0`).
+
+**Transport stability (§10.84 follow-up).** Intermittent post-GO
+no-response on HMAC items was resolved by: retrying only when GO
+was never written (never re-send a possibly-executed command),
+filtering `STS=0xFF` in every wait mask, healing before each
+command, and a 20 s response timeout. Two full 53-item runs then
+completed with the identical SUMMARY; post-run control `213`
+`rc=0` and relinquish `ACCESS=0x81`.
+
+**Verdict.** A5 → closed: no parser or parameter-validation
+divergence from libtpms 0.9.2 in a 53-item malformed-input
+corpus, apart from the documented vendor-property capability.
+Firmware 7.2.2.0 behaves like a reference TPM 2.0 stack on this
+surface, so no parser bug is available to leverage for firmware
+readout; extraction remains physical-only (A1/A2 parked), and A6
+(cancel-as-glitch) is the next behavioural probe.
+Safety: raw FIFO only, abrmd stopped for the runs, module
+unloaded and abrmd restarted afterwards.
