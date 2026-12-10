@@ -4660,3 +4660,172 @@ harness.
 `moreData(1) || capability(4) || count(4) || data`. With zero objects
 the chip returns `count=0` followed by nothing (response length 15+4),
 not a `handle=0` entry.
+
+## 10.89 A9 executed (partial): capability census + response-shape diff; prop1 and nonceTPM verdicts; new-avenues register B (2026-12-10)
+
+**Trigger.** "Open new avenues, be creative" — audit of §10.79 found
+A3 (hashAlg siblings) still the only deliberately-open live thread.
+This round ran a read-only/transient batch (`/tmp/opencode/a9_probe.py`,
+`a9_probe2.py`; abrmd stopped, `tpmmmio` loaded, TIS loc0 FIFO,
+cleanup verified: module unloaded, abrmd active) plus offline
+shape-diff analysis vs libtpms 0.9.2 (A5 chassis, `tools/a5_diff.py`).
+
+**Capability census (new complete data).**
+
+- `ALGS`: 24 entries, 6 B each. Present: RSA, SHA1, HMAC, AES, MGF1,
+  KEYEDHASH, XOR, SHA256, SHA384, RSASSA, RSAES, RSAPSS, OAEP, ECDSA,
+  ECDH, ECDAA, SM2(0x1C), 0x20, KDF1_SP800_56A(0x22), KDF2(0x23), ECC,
+  SYMCIPHER, CAMELLIA(0x41), CTR. Absent vs libtpms: TDES (0x0003) and
+  SHA512/SM3 entries.
+- `COMMANDS`: first page 32 entries byte-identical to libtpms,
+  including per-command attribute bits in the upper half (e.g.
+  `0x0440011F` NV_UndefineSpaceSpecial, `0x012000131`
+  CreatePrimary). Chip omits TPM_CC_ClockRateAdjust (0x12C) from the
+  first page. **The upper bits are spec-conformant** — identical on
+  the reference — falsifying the "Nuvoton marshaling quirk"
+  hypothesis (see Interrupt below).
+- `ECC_CURVES`: 3 entries, 2 B curveIDs: NIST_P256 (0x0003),
+  NIST_P384 (0x0004), BN_P256 (0x0010). Also byte-conformant with the
+  reference encoding; libtpms simply advertises 8 curves.
+- `PCRS`: 3 banks — SHA1 (PCRs 0–23), SHA256 (0–23), **SHA384 with a
+  zeroed selection** (`000c 03 000000`). No SHA512 bank. Live check:
+  `PCR_Read`(SHA384, PCR0) → `0x1C4` (CAPABILITY): the bank is
+  advertised but no PCRs are allocated.
+- `TPM_PROPERTIES`: 46, 0x100–0x12E minus 0x115 (values in
+  `/tmp/opencode/a9_probe2.json`). Headlines: FW1 7.2.2.0
+  (`0x70002`), FW2 2.0.0.0, `TOTAL_COMMANDS=113` =
+  `LIBRARY_COMMANDS=104` + **`VENDOR_COMMANDS=9`** (libtpms:
+  110 + 0), `ACTIVE_SESSIONS_MAX=64`, `MAX_DIGEST=48` (SHA-384),
+  `CLOCK_UPDATE=0x400000` (libtpms 0x1000), `MAX_COMMAND/RESPONSE
+  _SIZE=0x800`, `CONTEXT_GAP_MAX=0xFF`.
+- `PP_COMMANDS` = [0x12D ClearControl]; `AUDIT_COMMANDS` = [0x140
+  HashSequence]; caps 0x9/0xA/0xB/0xC unsupported
+  (rc 0x2C4 VALUE / 0x1C4 CAPABILITY). NV indices are therefore not
+  enumerable via GetCapability on this firmware — but the NV census
+  was already closed (§10.43: exactly 3 indices).
+
+**Response-shape diff (A5 follow-up, offline).** A5 diffed return
+codes only. This round diffed full GetCapability response bytes
+chip-vs-libtpms for caps 0–8, 0x100: format identical everywhere;
+divergences are supported-set only (TDES absent, SHA384 PCR bank
+zeroed + no SHA512 bank, 3 vs 8 ECC curves, 104 vs 110 library
+commands, one PCR_PROPERTIES byte for PCR8: chip `0xF1` vs sim
+`0x81`). The sole rc divergence remains cap 0x100 (vendor property),
+reconformed here (sim `0x1C4` CAPABILITY).
+
+**prop1 oracle — hypotheses killed, one refined.** Vendor prop1 read
+flat at 60301 across: 5 s idle ×2, 20× ReadClock, 20× GetCapability,
+10× StartAuthSession+FlushContext, 20× GetRandom (batch 1), and
+across SelfTest (batch 2). Per-command and per-second ticking are
+**disproved**. Between batch 1's last sample (60301) and batch 2's
+first (60305) it advanced **+4**; the only substantial activity in
+between was batch-1 Phase 3: 60 further StartAuthSession+Flush
+pairs (10 had produced no tick in Phase 2). Refined hypothesis:
+**prop1 ticks ≈ once per 16 session creations** (70 total ⇒ +4,
+remainder-dependent), or per-16 FlushContext (same count — the two
+are confounded in the data). Counted-span test registered as B3.
+
+**nonceTPM — no weakness.** 60 StartAuthSession samples: all
+handles `0x02000000` (lowest-free after flush), all `nonceTPM`
+32 B and unique, no byte position monotonic or low-entropy, no
+`SHA256(nonceCaller)` relation. Session nonce generation looks
+properly random at this depth. Avenue closed unless a structural
+test (e.g. CTR-detection over ≥2^20 samples) is ever funded.
+
+⚡ **Interrupt.** The census initially looked like marshaling quirks
+(COMMANDS upper bits, 2-byte ECC entries). Byte-diff vs the
+reference falsified both in one step — a reminder that "looks
+nonstandard" ≠ "is nonstandard" without the reference in hand. The
+same discipline is why B1 (below) diffs shapes, not just codes.
+
+**New-avenues register B** (A0–A8 in §10.79; A3 unchanged, still
+needs an explicit go — wedge risk):
+
+| # | Avenue | Cheapest test | Gate |
+|---|---|---|---|
+| B1 | Complete COMMANDS enumeration (correct paging: property = plain next CC) → identify the exact 9 vendor CCs the firmware counts (11 codes probed historically: 200,201,202,203,204,211,212,213,214,216,12f) and the 6 library commands libtpms has that NPCT lacks | fold into next live session | read-only |
+| B2 | ECC sign timing (Minerva / TPM-FAIL class): P256/P384 present, ECC EK exists, ECDSA advertised. Create ECC AK (transient), many `Sign` ops, host-side duration distribution (CRB invoke poll / TIS FIFO timing); test scalar-dependent timing statistically | offline harness + noise calibration vs libtpms first | transient key; flush after |
+| B3 | prop1 ≈ session-count÷16: counted spans of 16/32 StartAuth+Flush (separating create vs flush counts) bracketed by prop1 reads | fold into B1 session | read-only/transient |
+| B4 | Import completion: valid Import blob via chip's own `Duplicate` (duplicable child → duplicate to RH_NULL newParent → `Import` under storage parent → `Load`), then the original A6 cancel-sweep on Import | offline marshaling vs libtpms first (§10.88 AC roles) | transient objects only |
+| B6 | TIS localities 1–3: claim loc1/2/3 pages (+0x1000/+0x2000/+0x3000), GetCapability + PCR_Read of locality PCRs (debug PCRs 17–23 per locality). **Loc4 never** (§10.56 latch) | one MMIO session | medium-low; wedge→S3; needs explicit go |
+| B7 | State persistence: HMAC session + loaded object across S3 (reuse post-resume without re-auth); ContextSave/Load tamper differential vs libtpms | ContextSave part offline-first; S3 part needs go | S3-adjacent |
+| B8 | RSA private-op timing oracle: AC duration was rock-stable 73.6 ms (±0.05 ms, n=3 — suspiciously quantized); widen to Sign/Decrypt duration-vs-input distributions (OAEP reject timing) | fold measurement into B2 session | transient key |
+| B9 | GetRandom structure: 1000× GetRandom(16) archival sample + offline structure tests (counter/CTR/repeat) | fold into B1 session if slot free | read-only |
+
+Pruned explicitly: "COMMANDS attribute bits decode" (B9 draft) —
+closed by the byte-identical diff; NUMERIC PCR8 PCR_PROPERTIES byte
+diff (0xF1 vs 0x81) parked as Frontier trivia. Parked behind A2
+auth: FUM chosen-ciphertext oracle (per-chunk decrypt is live before
+commit signature check, §10.64/§10.71 — only reachable in update
+mode). Parked on hardware: cross-unit/variant comparison (vendor
+command count 9 hints at firmware-variant surface differences).
+
+**Classification.** Runnable now (read-only/transient): B1, B3, B9,
+B2/B8 offline prep. Needs explicit go: B6 (locality claims), B7 S3
+part, A3. Needs offline build-out first: B4, B2 live part.
+Everything else remains as §10.79 classified it.
+
+**Addendum (same day): web verification sweep — advisories change
+two register priorities and close one generalization.**
+
+A parallel web-research pass returned a mixed bag (real wolfTPM
+SPDM-for-NPCT75x support welded to ST33 firmware-update material
+from a different vendor). Every load-bearing claim was re-verified
+against primary sources (wolfSSL/wolfTPM GitHub API + `src/spdm/
+README.md`; nuvoton.com SA-002…SA-007; NVD CVE-2020-25082) before
+admission here; unverified residue was discarded.
+
+*Advisory applicability to this unit (FW 7.2.2.0):*
+
+| Advisory | Issue | Affected | This unit |
+|---|---|---|---|
+| SA-002 / CVE-2020-25082 | ECC (ECDSA/EC-SCHNORR/ECDAA) timing key extraction | NPCT75x FW < 7.2.2.0 | **Fixed in our exact FW** |
+| SA-004 / CVE-2026-6923 | ECDH key side-channel (uSec) | NPCT7xx FW < 7.2.4.0 | **Affected** |
+| SA-005 / CVE-2025-2884 | OOB read DoS | NPCT7xx FW < 7.2.4.1 | Affected; probed §10.77 (rejected) |
+| SA-006 / CVE-2026-6726 | Falsified TPM keys → fraudulent attestations (TCG VRT0010, reference-code bug) | NPCT7xx FW < 7.2.4.1 and 7.2.5.0 | **Affected, High** |
+| SA-007 / CVE-2026-6727 | RSA OAEP decryption timing (TCG VRT0011, reference-code bug) | NPCT7xx FW < 7.2.3.0 | **Affected** |
+| SA-003 / CVE-2023-1017 | OOB write DoS | NPCT65x FW 1.3.x | Different chip — closed by scope |
+| SA-001 / CVE-2021-32015 | NV unauthorized access | NPCT75x TPM 1.2 FW 7.4.0.0 | Different mode — closed by scope |
+
+*SPDM (wolfTPM, verified in primary README):* NPCT75x does ship an
+SPDM responder (TCG SPDM Binding, identity-key P-384 mode, AES-256-
+GCM secured channel; wolfTPM ≥ v4.0.0 supports it with hardware CI).
+Enabling is one-time and persistent via the **`NTC2_PreConfig`**
+vendor command — i.e. our `0x20000211`. On this unit that door is
+doubly gated: `isLocked=0xaa` (§10.1, PreConfig writes dead
+regardless of auth) and the PLATFORM authValue is unknown (§10.76).
+So the §10.81 verdict stands *locally*, with the mechanism now
+understood: the LPC FIFO rejected raw SPDM because the responder is
+enable-gated, not absent. The family-level generalization "no SPDM
+on NPCT75x" is **falsified**. (wolfTPM's GPIO4-reset dance is their
+SPI dev-board wiring; the ST33/LMS firmware-update material in the
+same release is STMicroelectronics-only and has no bearing on
+Nuvoton FUM, §10.64 unchanged.)
+
+*Register updates (supersede B2/B8 rows above):*
+
+- **B2 downgraded.** SA-002 was fixed in 7.2.2.0 — our firmware.
+  ECC-sign timing is now a fix-completeness check only; low prior.
+- **B8 promoted to top timing avenue (SA-007).** Our FW is inside
+  the affected range (< 7.2.3.0) and the bug is in the TCG reference
+  OAEP path. Cheapest discriminator: ActivateCredential duration
+  distribution for valid blobs (73.6 ms, rock-stable in §10.88) vs
+  crafted blobs failing at successive OAEP stages. Local attack
+  class — no instrument needed.
+- **B11 (new): SA-006 falsified keys.** Research the TCG VRT0010
+  mechanism first (public disclosure), then a targeted
+  Import/Duplicate differential vs libtpms: does 7.2.2.0 accept a
+  key object whose public/private mismatch? High severity, our FW
+  affected; attestation impact, not dump impact — but the first
+  genuinely new *code-path* lead in this round.
+- **B12 (new): SA-004 ECDH timing.** Physical-class advisory, but a
+  host-timing variant is testable (ECDH_ZDec/KeyGen duration
+  distributions with controlled peer points, ECC EK is P-256).
+- **B10 (new, offline-only):** read wolfSSL's `NTC2_PreConfig`
+  selector format from source — free intel on the 0x211 parameter
+  space. Any live `0x211` send stays forbidden (platform auth +
+  explicit per-action authorization, AGENTS Hard Rules).
+
+Revised runnable order: B1+B3 (+B9 if slot) next live session →
+B8′ (SA-007 discriminator) → B11 research → B4/B12 prep. A3, B6,
+B7-S3 gates unchanged.
