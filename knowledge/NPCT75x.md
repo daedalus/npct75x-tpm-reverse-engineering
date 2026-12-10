@@ -4294,3 +4294,43 @@ A8 becomes a raw HMAC-session CreatePrimary under
 (`cve2884_probe2.py` chassis, full outsideInfo+creationPCR tail).
 A7 (GetTestResult sampling) and A4 are raw-native already. Nothing
 else in the register changes.
+
+## 10.83 A8 executed: endorsement hierarchy ENABLED with empty auth (2026-12-09)
+
+**Question (A8, §10.79 register item 2, adapted per §10.82):**
+endorsement enable/auth state has been unmeasured since §10.77
+voided the NO_SESSIONS `rc=0x185` evidence in §§10.68/10.69/10.76.
+Per the §10.82 kernel-bypass directive the test is a raw loc0 FIFO
+HMAC-session `CreatePrimary` under `TPM_RH_ENDORSEMENT=0x4000000B`
+(unbound/unsalted session, empty HMAC key — the §10.77 construction),
+not ESYS `tpm2_createek`. Harness `/tmp/opencode/a8_ek_probe.py`;
+full log `/tmp/opencode/a8_ek_probe.log`.
+
+**Result: SUCCESS (1.784 s).** `rc=0x000`, primary handle
+`0x80000000` returned with a full 554-byte response (RSA-2048 EK
+template, attrs `0x30072`). A valid-session empty-key HMAC can only
+be accepted if the endorsement hierarchy is **enabled with an empty
+authValue**. Primary and session flushed (`rc=0` each); raw `213`
+control byte-identical before and after; locality relinquished;
+module unloaded; abrmd restarted. Nothing persistent changed (EK
+creation is deterministic from the endorsement seed; no NV/auth
+state touched).
+
+**Corrected complete hierarchy state (supersedes §§10.68/10.69/10.75/10.76
+maps as refined by §10.77):**
+
+| hierarchy | enabled | authValue |
+|---|---|---|
+| owner (`0x40000001`) | yes | empty (§10.77) |
+| platform (`0x4000000C`) | yes | non-empty, unknown (§§10.72–10.74) |
+| endorsement (`0x4000000B`) | yes | **empty (this round)** |
+
+**Dump-objective relevance:** none directly — an enabled empty-auth
+endorsement hierarchy is the factory-normal state and grants no
+firmware readout (§10.64). It is also the reason §10.75's
+`BAD_AUTH` could never have been an endorsement measurement. The
+register item is closed; the last hierarchy unknown is settled.
+(One cosmetic difference noted: this raw-path primary drew handle
+`0x80000000`; owner primaries via the chardev resource manager drew
+descending `0x80ffffff…` per §10.77. Handle-allocation base differs
+by path — recorded, not pursued.)
