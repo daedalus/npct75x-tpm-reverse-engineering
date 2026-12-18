@@ -28,7 +28,7 @@ scope until that constraint is lifted. Read-only work is unaffected.
 
 | Blocker | What it blocks | Unblock condition |
 | --- | --- | --- |
-| B9 archival sample lost: the 1000x GetRandom(16) data lived only in `/tmp/opencode/b11_slotreuse.json` and was cleaned up | The chip-side verdict of B9; the suite itself is ready and self-tested (`tools/b9_getrandom_struct.py`) | One read-only GetRandom session (no reboot risk), or any archived copy of the JSON. |
+| ~~B9 archival sample lost~~ **Resolved 2026-12-18**: fresh read-only GetRandom(16) sample (1000x) passes all ten structural tests; sample kept in `out/ro_session_20261218/` (§10.95) | - | - |
 | B4 `Duplicate` session form unresolved: PW -> AUTH_TYPE, HMAC attrs=0 -> AUTH_TYPE, decrypt+NULL -> SYMMETRIC, decrypt+AES-CFB -> AUTH_TYPE (`tools/b4_import.py --preflight`) | Offline Import-completion marshaling, then the Import cancel-sweep | Find the accepted session form (salted/bound session, second session, or correct CFB parameter handling). |
 | Knowledge dossier truncated: commit `c49f08a` deleted 4810 lines from `knowledge/NPCT75x.md`; the full §1-10.88 dossier survives only in git history (`git show c49f08a^:knowledge/NPCT75x.md`) | Cross-referencing older findings; AGENTS.md still points at older sections | User decision to restore/merge the full dossier with the newer sections. |
 
