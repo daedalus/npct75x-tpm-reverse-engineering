@@ -162,6 +162,47 @@ def vendor(vc, params=b""):
     return call(f"vendor_{vc:#x}", vc, params)
 
 
+def cap_sweep():
+    """GetCapability edge sweep: look for property-paging over-reads.
+
+    All calls are read-only.  Property semantics are capability-specific
+    (starting alg / handle type / command code / property / PCR / curve),
+    so each edge is probed just past the last known entry and at sentinel
+    values.  Anything returned outside the documented set is a lead.
+    """
+    print("-- capability edge sweep (read-only)")
+    cases = []
+    for prop in (0, 1, 2, 3, 4, 0x10, 0x40, 0x100, 0xFFFF,
+                 0xFFFFFFF0, 0xFFFFFFFF):
+        cases.append((f"vendor_prop_{prop:#x}", 0x100, prop, 1))
+    cases.append(("vendor_prop_all", 0x100, 0, 0x40))
+    for prop in (0, 0x20000215, 0x20000216, 0x20000217, 0x20000218,
+                 0x200002FF, 0x20000300, 0xFFFFFFFF):
+        cases.append((f"commands_{prop:#x}", 2, prop, 1))
+        cases.append((f"commands_many_{prop:#x}", 2, prop, 0x40))
+    for prop in (0, 0xFFFF, 0xFFFFFFFF):
+        cases.append((f"algs_{prop:#x}", 0, prop, 0x100))
+    for prop in (0, 0x02000000, 0x40000000, 0x80000000, 0x81000000,
+                 0xFFFFFFFF):
+        cases.append((f"handles_{prop:#x}", 1, prop, 0x40))
+    cases.append(("pcrs", 5, 0, 0x100))
+    for prop in (0, 0xFFFF, 0xFFFFFFFF):
+        cases.append((f"pcr_props_{prop:#x}", 7, prop, 0x10))
+    for prop in (0, 3, 0xFFFF):
+        cases.append((f"ecc_curves_{prop:#x}", 8, prop, 0x10))
+    for prop in (0x12E, 0x12F, 0x200, 0x400, 0xFFFFFFF0):
+        cases.append((f"props_{prop:#x}", 6, prop, 4))
+    for label, cap, prop, count in cases:
+        call("getcap_" + label, 0x17A, struct.pack(">III", cap, prop, count))
+
+
+def mmio_dump():
+    data = os.pread(FD, 0x5000, 0)
+    non_ff = [(i, b) for i, b in enumerate(data) if b != 0xFF]
+    record("mmio_dump", n=len(data), non_ff=non_ff)
+    print(f"mmio_dump                     n={len(data)} non-FF={len(non_ff)}")
+
+
 def main():
     if not request_loc0():
         print("locality 0 request failed")
@@ -177,6 +218,8 @@ def main():
         vendor(0x20000213)
         vendor(0x20000204)
         vendor(0x20000216)
+        mmio_dump()
+        cap_sweep()
 
         # ALGS census (cap 0 = ALGS, property 0)
         call("getcap_algs", 0x17A, struct.pack(">III", 0, 0, 0x100))
