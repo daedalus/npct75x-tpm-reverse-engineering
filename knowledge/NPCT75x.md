@@ -1,3 +1,16 @@
+## 10.94 B4 preflight (offline): Import-completion marshaling ground truth on libtpms (2026-12-18)
+
+**Trigger.** Continuing register B4 offline (no TPM sends, no reboots). Harness: `tools/b4_import.py --preflight`, which drives libtpms 0.9.2 in-process through the a5 chassis. No chip code exists in it.
+
+**Ground truth established (reproducible in one command).**
+- **Response layout:** a SESSIONS response with no returned handle carries `parameterSize` u32 at +10 and parameters at +14 (`Create`); with a handle (`CreatePrimary`, `Load`) the handle is at +10 and `parameterSize` at +14. An earlier parse that assumed params at +10 corrupted the child public/private split.
+- **`TPM_RC_RETRY` (0x922) is transient** on the first `Create` after startup: the identical command succeeds on retry. Harnesses must retry 0x922, not treat it as a template error.
+- **Duplicable child template:** `0x40060` (fixedTPM=0, fixedParent=0, userWithAuth, sensitiveDataOrigin, sign) is accepted, as is `0x40472` (both fixed bits set); mixed forms (`0x40470`, `0x40462`, `0x40450`, `0x40440`) give `ATTRIBUTES`.
+- **`Load` needs a session on libtpms:** without one it returns `AUTH_MISSING` (0x125); with a password session it succeeds.
+- **`Duplicate` session form is unresolved:** password -> `AUTH_TYPE`; HMAC attrs=0 -> `AUTH_TYPE`; HMAC attrs=decrypt (0x20) with symmetric NULL -> `SYMMETRIC`; HMAC attrs=decrypt with AES-CFB -> `AUTH_TYPE`. No single-session form tried so far is accepted, so the next offline step is to find the form the TPM wants (salted/bound session, a second session, or correct CFB parameter handling) before a blob can be produced and fed to `Import`.
+
+No target hypothesis was tested; nothing here is a chip observation.
+
 ## 10.93 Offline census reconciliation: stored raw probe JSON corrects ALGS and command claims (2026-12-18)
 
 **Trigger.** Continuing the RE offline (no TPM sends). The two saved probe dossiers from 2026-12-09 (`out/probe_20261209/tpm-dossier.json`, `out/restore_20261209/tpm-dossier.json`; both `/dev/tpmrm0`, identity NTC / NPCT75x / FW 7.2.2.0) are chip-acquired raw census data that can arbitrate later prose claims without touching the chip.
