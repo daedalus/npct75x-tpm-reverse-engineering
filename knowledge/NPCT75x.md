@@ -1,3 +1,24 @@
+## 10.96 Capability edge sweep + full MMIO dump: no over-read, no hidden register (2026-12-18)
+
+**Trigger.** "Be creative" on the firmware-dump objective. Two host-side ideas that had not been tried: (1) the undocumented vendor queries might have semantics discoverable in host binaries instead of by blind probing; (2) GetCapability's property argument is a *starting value* walked by the implementation - an off-by-one or missing bound could return table memory past the documented entries. Both are read-only.
+
+**Host-binary search for 0x20000204 / 0x20000216.** Little-endian code patterns across `opencode/`, `out/` and `tools/`: the only hits are this repo's own Python bytecode. No Nuvoton driver, DevCap package, BIOS component or updater references either code. `0x20000211` appears only in the DevCap driver/scripts (as expected). The two queries are not used by any host software, so their semantics cannot be recovered statically from the host side.
+
+**Capability edge sweep (read-only, one loc0 session).** `tools/ro_session.py` now probes each capability just past its last known entry and at sentinels (`0xFFFF`, `0xFFFFFFFF`, `0xFFFFFFF0`):
+- vendor properties: exactly 3 entries (0, 1, 2); property 0x3 and above return count 0 - no over-read;
+- COMMANDS: property 0x20000215 returns 0x20000216, property 0x20000216 returns itself, 0x20000217 and above return count 0 - the table ends cleanly at the last vendor code;
+- ALGS at 0xFFFF/0xFFFFFFFF: count 0; ECC curves at 0xFFFF: count 0; TPM properties at 0x12F/0x400/0xFFFFFFF0: count 0; PCR properties at 0xFFFF: count 0;
+- HANDLES at 0xFFFFFFFF: clean `VALUE(parameter 2)` rejection; 0x40000000 returns the seven permanent handles (0x40000001/07/09/0A/0B/0C/0D), 0x80000000/0x81000000 empty, 0x0 returns PCR handles 0-23.
+No response returned data outside the documented sets.
+
+**PCR allocation clarified.** `GetCapability(TPM_CAP_PCRS)` reports selection `ffffff` for both the SHA1 and SHA256 banks, so all 24 PCRs are allocated; the 8-digest cap observed in §10.95 is a `PCR_Read` implementation limit, not an allocation limit.
+
+**Full MMIO dump (20,480 B, read-only).** Exactly 27 bytes are non-FF, all at documented offsets: ACCESS (0xA1), INT_ENABLE (0x8F), INT_VECTOR (0x83), INTF_CAPS (0x30000697), STS+burst (0x04000084), INTF_ID (0x00086100), DID_VID (0x00fc1050), plus TPM_RID = 0x01 at 0xF04 and one vendor byte 0x00 at 0xF90. No hidden register or staging window beyond the register file already characterised (§10.85-10.86).
+
+**Session hygiene.** Only default-safe commands were sent; no locality beyond 0; pre/post baselines byte-identical (`213 ffffa700...aaaa`, `204 0200001a`, `216` empty); module unloaded, abrmd restarted, `tpm_re recover --check-only` healthy. **No reboot.** Evidence: `out/ro_session_20261218/ro_session_run3.jsonl`.
+
+**Net.** Both creative angles are negative. No backdoor surface was found in the capability interface or the MMIO register file, and the vendor-query semantics are not recoverable from host artifacts. The firmware-dump objective remains blocked exactly as `BLOCKERS.md` records: no-reboot constraint (localities/FUM/0x214) or physical hardware.
+
 ## 10.95 Read-only session (2026-12-18): live ALGS confirmed, B9 closed, debug PCRs locality-gated
 
 **Scope.** One raw-MMIO TIS locality-0 session (`tools/ro_session.py`, committed): abrmd stopped, `tpmmmio` loaded, only the default-safe command set sent, module unloaded, abrmd restarted. No locality beyond 0, no 0x214, no FUM, **no reboot**. Pre/post vendor baselines (213 `ffffa700...aaaa`, 204 `0200001a`, 216 empty) are byte-identical, and `tpm_re recover --check-only` reports healthy afterwards. Evidence kept in `out/ro_session_20261218/` (JSONL log + GetRandom sample; `out/` survives in the working tree, unlike `/tmp`).
