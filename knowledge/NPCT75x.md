@@ -1,3 +1,13 @@
+## 10.97 CRB round trip (2026-12-18): switch, read-only census, switchback - no new surface
+
+**Trigger.** User: "but we can switch to crb". Correct - `0x20000214` selector `0x02` (TIS->CRB) and `0x01` (CRB->TIS) are documented reversible switches, so this pass needed no locality claim and no reboot. Harness: `tools/crb_ro_session.py`; evidence `out/crb_session_20261221/`.
+
+**Round trip.** TIS loc0: `214/0x02` -> rc=0. In CRB mode, default-safe commands were sent through the CRB command path at loc0 (`cmd_pa = rsp_pa = 0xFED40080`, size 0x800): `0x20000213`, `0x20000204`, `0x20000216`, `GetCapability(ALGS)` - all rc=0 with payloads byte-identical to their TIS responses. Then `214/0x01` over CRB -> rc=0, and raw-TIS baselines afterwards are byte-identical (`213 ffffa700...aaaa`, `204 0200001a`, `216` empty). Interface back, no wedge.
+
+**CRB register census (read-only).** loc0: `loc_state=0x81` (VALID, owner 0), `intf_id=0x01027911` (CRB selector), `intf_id2=0x00fc1050` (DID_VID). loc1-4: `loc_state=0xFFFFFFFF`; their blocks were only read, never requested - locality 4 in particular was never written. The full 0x5000 window in CRB mode contains 44 non-FF bytes, all at documented offsets (`loc_state`, `intf_id`, `intf_id2`, `cmd_size/cmd_pa`, `rsp_size/rsp_pa`). Descriptors read `cmd_size=rsp_size=0x800`, `cmd_pa=rsp_pa=0xFED40080`, matching the TIS-mode values and confirming again that they are fixed.
+
+**Net.** CRB is a second interface to the same TPM: same commands, same data, same register file, no additional read primitive. Its only locality beyond TIS's reach is 4, which latches ownership and has no in-band exit (§10.56) - never requested. The firmware-dump objective is unchanged: no host-side read path exists.
+
 ## 10.96 Capability edge sweep + full MMIO dump: no over-read, no hidden register (2026-12-18)
 
 **Trigger.** "Be creative" on the firmware-dump objective. Two host-side ideas that had not been tried: (1) the undocumented vendor queries might have semantics discoverable in host binaries instead of by blind probing; (2) GetCapability's property argument is a *starting value* walked by the implementation - an off-by-one or missing bound could return table memory past the documented entries. Both are read-only.
