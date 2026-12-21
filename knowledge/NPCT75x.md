@@ -1,3 +1,13 @@
+## 10.98 Hidden read-only standard commands probed: FirmwareRead and AC_GetCapability are not dispatched (2026-12-21)
+
+**Trigger.** Active firmware-dump goal resumed. The advertised COMMANDS list is not the full dispatch table: `0x20000212` (LockPreConfig) dispatches although it is not advertised (§10.1, §10.89). So a standard command absent from the census might still be implemented - and `TPM2_FirmwareRead` (0x179) is the read-only standard command whose whole purpose is returning firmware bytes during a field upgrade.
+
+**Probe (read-only, loc0, default-safe framing).** `FirmwareRead` with sequenceNumber 0, 1 and 0xFFFFFFFF: `0x143 TPM_RC_COMMAND_CODE` for all three. `AC_GetCapability` (0x194) with AC handles 0x81000000 and 0x81000001: also `0x143`. The response is the standard "command code not implemented" code, not an authorization failure, so this is a dispatch-table negative: the firmware does not implement FirmwareRead (no read-back primitive even hidden) and exposes no Attached Component interface.
+
+**Hygiene.** Only read-only commands; pre/post baselines byte-identical (`213 ffffa700...aaaa`, `204 0200001a`, `216` empty); module unloaded, abrmd restarted, `tpm_re recover --check-only` healthy. No reboot. Evidence: `out/ro_session_20261218/ro_session_run4.jsonl`, `run5.jsonl`.
+
+**Net.** The last plausible in-band firmware-read command is absent, hidden or not. The dump objective remains blocked on hardware or the no-reboot constraint exactly as `BLOCKERS.md` records.
+
 ## 10.97 CRB round trip (2026-12-18): switch, read-only census, switchback - no new surface
 
 **Trigger.** User: "but we can switch to crb". Correct - `0x20000214` selector `0x02` (TIS->CRB) and `0x01` (CRB->TIS) are documented reversible switches, so this pass needed no locality claim and no reboot. Harness: `tools/crb_ro_session.py`; evidence `out/crb_session_20261221/`.
