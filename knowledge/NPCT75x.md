@@ -1,3 +1,20 @@
+## 10.110 ECDAA signatures from 7.2.2.0 fail the verification equation under every standard hash convention (2026-12-21)
+
+**Scope.** Offline EC arithmetic on the TPMScan dataset's ECDAA P-256 rows (1000 signatures with `digest`, `r`, `s`, private key, public point and nonce point). No TPM access.
+
+**Code validation first.** A pure-Python P-256 implementation reproduces `private_key * G == public_key` for 1000/1000 rows, and both the public key and the recorded nonce point lie on the curve. The arithmetic is therefore trustworthy.
+
+**Test.** For ECDAA, `s = k + c*x (mod n)` with `c` a hash of the commit `r` and the digest `e`, so `k = s - c*x` must satisfy `k*G == nonce_point`. Four conventions were tried: `SHA256(r||e)`, `SHA256(e||r)`, `SHA256(TPM2B(r)||TPM2B(e))`, `SHA256(r||TPM2B(e))`, each reduced mod n.
+
+**Result.**
+```
+H(r||e)            nonce-point matches: 0/1000
+H(e||r)            nonce-point matches: 0/1000
+H(2b(r)||2b(e))    nonce-point matches: 0/1000
+H(r||2b(e))        nonce-point matches: 0/1000
+```
+No convention reproduces the nonce point: the ECDAA signatures produced by 7.2.2.0 are invalid under the standard equations, independently reproducing TPMScan's published claim (they note it may comply with a revision they could not find). Functional defect only - invalid signatures fail closed - not a key-recovery or firmware-read path.
+
 ## 10.109 BIOS FV2 scan for TPM command constants: no vendor constants; standard-CC hits are x86 rel32 false positives (2026-12-21)
 
 **Scope.** Offline scan of the stored BIOS segments (`opencode/bios/segments/FV*.bin`) for little-endian TPM command constants: MMIO base `0xFED40000`, vendor codes `0x20000200/202/204/211/212/213/214/216`, and standard codes `0x12F/0x141/0x179/0x17B/0x161/0x162/0x129`.
