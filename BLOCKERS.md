@@ -9,9 +9,9 @@ scope until that constraint is lifted. Read-only work is unaffected.
 
 ## Decisions requested
 
-1. **Allow S3 recovery for one session?** Would unblock the context-blob
-   tamper differential on the chip (§10.99) and locality 1-3 debug PCR reads
-   (B6).
+1. **Allow S3 recovery for one session?** Would unblock locality 1-3 debug
+   PCR reads (B6), the last unexplored interface corner. (The context-blob
+   tamper differential was authorized and completed on 2026-12-21, §10.108.)
 2. **Provide extraction hardware?** Chip programmer / EM probe / LPC capture
    is the only path that can actually read the on-die firmware.
 3. **Authorize an update-path experiment?** FUM work needs PLATFORM auth and
