@@ -1,3 +1,26 @@
+## 10.105 TPMScan dataset mined offline: ECSCHNORR nonce MSB is forced on 7.2.2.0, no ECDSA timing left (2026-12-21)
+
+**Trigger.** The user made the TPMScan artifact available at `~/code/tpmscan-artifact`. Its `tpmscan-dataset` submodule (1.3 GB, cloned from `crocs-muni/tpmscan-dataset`) contains per-machine CSVs from `tpm2-algtest` that include, for each ECC signature, the digest, `signature_r/s`, the **private key**, the nonce point and the measured duration. That makes the nonces recomputable offline: `k = s^-1(e + r x) mod n` (ECDSA), `k = s - r x mod n` (ECSCHNORR).
+
+**Tool.** `tools/tpmscan_dataset_audit.py [DATASET_ROOT]` walks the dataset, recomputes `k`, and reports per version/algorithm/curve: top-bit fraction, minimum nonce bit length, duplicate-nonce count, median duration, Pearson correlation of duration with the nonce's top 32 bits, and median duration for top-bit 1 vs 0. Output kept at `/tmp/opencode/tpmscan_audit.txt`.
+
+**NTC rows (excerpt, 1000 signatures each).**
+
+| version | alg | curve | top bit 1 | min bits | dur med (ms) | corr |
+|---|---|---|---|---|---|---|
+| 1.3.0.1 | ECSCHNORR | P256 | 492/1000 | 248 | 61.98 | **+0.710** |
+| 1.3.2.8 | ECSCHNORR | P256 | 493/1000 | 247 | 62.98 | **+0.593** |
+| 7.2.0.1 | ECDSA | P384 | 482/1000 | 371 | 36.00 | +0.240 |
+| 7.2.1.0 | ECSCHNORR | P384 | 496/1000 | 375 | 33.75 | +0.386 |
+| **7.2.2.0** | **ECSCHNORR** | **P256** | **1000/1000** | **256** | 52.00 | +0.033 |
+| **7.2.2.0** | **ECSCHNORR** | **P384** | **1000/1000** | **384** | 94.00 | -0.041 |
+| **7.2.2.0** | ECDSA | P256 | 509/1000 | 247 | 56.85 | -0.023 |
+| **7.2.2.0** | ECDSA | P384 | 516/1000 | 375 | 108.997 | -0.033 |
+
+**Interpretation.** On our exact firmware 7.2.2.0 the ECSCHNORR nonce always has its top bit set (1000/1000, minimum bit length equal to the full curve order length), while ECDSA nonces are unbiased. No other NTC version shows this. It is consistent with a constant-length scalar-multiplication mitigation for SA-002 (force the MSB so the scalar length no longer varies), which would also explain why the strong timing correlations of 1.3.x (+0.59/+0.71) and the P-384 dependencies of 7.2.0.1/7.2.1.0 (+0.2/+0.39) are gone here (|corr| <= 0.04). The residual is the one-bit bias TPMScan reported: a certification gap, not a practical key-recovery path per the published lattice results. Caveat: durations are measured through the OS/abrmd stack, so near-zero correlation bounds the leak above the noise floor but does not prove constant time.
+
+**Goal check.** This is ECC-key side-channel material, not a firmware read path; the firmware-dump objective is unchanged.
+
 ## 10.104 Internet research sweep II: TPMScan on NPCT75x 7.2.2.0 and the TPM-attack literature (2026-12-21)
 
 **Trigger.** User: "research more internet on TPM RE". This sweep targeted published TPM reverse-engineering and attack work; the full TPMScan paper was downloaded and searched locally (`/tmp/opencode/tpmscan.txt` from the TCHES 2024 PDF).
