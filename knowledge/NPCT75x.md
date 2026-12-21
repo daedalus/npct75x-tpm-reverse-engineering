@@ -1,3 +1,11 @@
+## 10.109 BIOS FV2 scan for TPM command constants: no vendor constants; standard-CC hits are x86 rel32 false positives (2026-12-21)
+
+**Scope.** Offline scan of the stored BIOS segments (`opencode/bios/segments/FV*.bin`) for little-endian TPM command constants: MMIO base `0xFED40000`, vendor codes `0x20000200/202/204/211/212/213/214/216`, and standard codes `0x12F/0x141/0x179/0x17B/0x161/0x162/0x129`.
+
+**Result.** `FV2_main.bin` (7.33 MB) is the only segment with hits. There are **zero** hits for the MMIO base and for every vendor code. The standard-code hits (e.g. `0x12F` at 0x50BC98, `0x179` at 0x514983) are false positives: inspecting each site shows the four bytes are the rel32 immediate of an x86 `call`/`jmp` (`e8 2f 01 00 00`, `e9 79 01 00 00`), not a TPM command reference. Small command codes are indistinguishable from short branch displacements by raw search.
+
+**Interpretation.** No evidence of a BIOS-side TPM vendor/debug interface beyond what is already known (the AMI FMP driver's `0x93` auth-write helper and the DevCap updater). A disassembly-level search would be needed to say anything about the standard TCG field-upgrade code, and that code is the public EDK2 implementation anyway. Negative for the backdoor question.
+
 ## 10.108 B7 chip differential executed (authorized risk probe): context integrity is strictly verified (2026-12-21)
 
 **Authorization.** User: "go for risk bearing probe" - explicit go for the §10.99 chip differential, accepting the wedge/S3 risk. Harness `tools/b7_context_tamper.py --live` (raw TIS loc0; sim reference rerun first and identical). One module-load session; no locality beyond 0; no state-changing TPM command.
