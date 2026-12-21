@@ -1,3 +1,21 @@
+## 10.101 B14: no stale session state across session-slot reuse (2026-12-21)
+
+**Motivation.** B13 (§10.100) showed object slots do not leak authValue/attributes. The parallel question for session slots: after a session is flushed, does the next session in the same slot inherit nonce/key state? If yes, an attacker could forge HMACs for a session they do not own.
+
+**Harness.** `tools/b14_session_stale.py` (`--sim` libtpms, `--live` raw TIS loc0). One session at a time: StartAuthSession S1 (nonceCaller N1, nonceTPM1) -> FlushContext -> StartAuthSession S2 (N2, nonceTPM2) -> three `CreatePrimary(OWNER, ECC P-256)` attempts differing only in the HMAC inputs: S1's flushed handle, S2's handle with S1's nonces, S2's handle with S2's nonces.
+
+**Result (identical chip and libtpms; evidence `out/b14_session_20261221/`).**
+```
+slot reuse: S1=0x2000000 S2=0x2000000 same=True
+nonceTPM fresh: True
+CreatePrimary on flushed S1 handle  rc=0x9A2 BAD_AUTH (session 1)
+CreatePrimary on S2, S1 nonces      rc=0x9A2 BAD_AUTH (session 1)
+CreatePrimary on S2, S2 nonces      rc=0x000 SUCCESS (control)
+```
+The control succeeding on the same S2 handle proves the stale rejection is about the nonces, not a dead session; nonceTPM is fresh per session even in the reused slot.
+
+**Interpretation.** No stale session state on FW 7.2.2.0. Combined with B13, the SA-006 stale-Name defect remains isolated to the ActivateCredential credential-integrity path. Live session used transient ECC primaries only; baselines byte-identical afterwards, module unloaded, abrmd restarted, no reboot.
+
 ## 10.100 B13: stale authValue/attributes do not survive slot reuse (SA-006 does not generalize) (2026-12-21)
 
 **Motivation.** SA-006/VRT0010 (§10.90) showed a stale object *Name* is trusted from a reused transient slot. The obvious next question for the "backdoor" goal: do a stale *authValue* or stale *objectAttributes* survive slot reuse too? Either would be a far more powerful backdoor.
