@@ -1,18 +1,31 @@
 # BLOCKERS
 
 Current state of what cannot proceed on the NPCT75x reverse-engineering
-target, why, and what would unblock it. Last updated 2026-12-18.
+target, why, and what would unblock it. Last updated 2026-12-21.
 
 **Standing constraint (2026-12-18): no reboots.** Anything whose failure mode
 needs an S3 suspend/resume recovery (`python3 -m tpm_re recover`) is out of
 scope until that constraint is lifted. Read-only work is unaffected.
 
+## Decisions requested
+
+1. **Allow S3 recovery for one session?** Would unblock the context-blob
+   tamper differential on the chip (§10.99) and locality 1-3 debug PCR reads
+   (B6).
+2. **Provide extraction hardware?** Chip programmer / EM probe / LPC capture
+   is the only path that can actually read the on-die firmware.
+3. **Authorize an update-path experiment?** FUM work needs PLATFORM auth and
+   is state-changing; it cannot dump firmware but would test the SA-006 fix
+   path and the chosen-ciphertext oracle.
+4. **Restore the full dossier?** `knowledge/NPCT75x.md` was truncated by
+   commit `c49f08a`; §1-10.88 survive only in git history.
+
 ## 1. Live chip access
 
 | Blocker | What it blocks | Unblock condition |
 | --- | --- | --- |
-| No authorized raw-MMIO session | Everything live: B9 completion (GetRandom sample), B2/B8 timing collection (ECDSA Sign, RSA OAEP Decrypt), SA-004/SA-007 discriminators | Explicit go for one session: stop `tpm2-abrmd`, `insmod tools/tpm_mmio/tpmmmio.ko`, run, unload, restart abrmd. Read-only/transient only. |
-| "No reboots" constraint | B6 (locality 1-3 claims: medium-low risk, wedge -> S3), A3 (hashAlg siblings, wedge risk), B7 (S3-persistence is inherently S3), any FUM work | Lift the no-reboot constraint for the specific session, or accept S3 as recovery. S3 is a suspend, not a reboot, but it is the recovery path the constraint rules out. |
+| No authorized raw-MMIO session | B2/B8 timing collection (ECDSA Sign, RSA OAEP Decrypt), SA-004/SA-007 discriminators | Explicit go for one session: stop `tpm2-abrmd`, `insmod tools/tpm_mmio/tpmmmio.ko`, run, unload, restart abrmd. Read-only/transient only. |
+| "No reboots" constraint | B6 (locality 1-3 claims: medium-low risk, wedge -> S3), A3 (hashAlg siblings, wedge risk), B7 chip tamper differential, any FUM work | Lift the no-reboot constraint for the specific session, or accept S3 as recovery. S3 is a suspend, not a reboot, but it is the recovery path the constraint rules out. |
 | Per-action authorization rule (AGENTS.md hard rule 1) | State-changing and vendor commands by default | Explicit authorization naming the exact command. Never: locality 4, `0x20000214` selectors, crafted `0x20000202` chunks, `0x20000212` LockPreConfig. |
 
 ## 2. Authentication / update path
@@ -30,6 +43,7 @@ scope until that constraint is lifted. Read-only work is unaffected.
 | --- | --- | --- |
 | ~~B9 archival sample lost~~ **Resolved 2026-12-18**: fresh read-only GetRandom(16) sample (1000x) passes all ten structural tests; sample kept in `out/ro_session_20261218/` (§10.95) | - | - |
 | B4 `Duplicate` session form unresolved: PW -> AUTH_TYPE, HMAC attrs=0 -> AUTH_TYPE, decrypt+NULL -> SYMMETRIC, decrypt+AES-CFB -> AUTH_TYPE (`tools/b4_import.py --preflight`) | Offline Import-completion marshaling, then the Import cancel-sweep | Find the accepted session form (salted/bound session, second session, or correct CFB parameter handling). |
+| B7 chip differential not authorized | Verifying whether the chip checks context-blob integrity as strictly as libtpms (§10.99) | Explicit go; a tampered `ContextLoad` could wedge, so it is excluded under no-reboots. |
 | Knowledge dossier truncated: commit `c49f08a` deleted 4810 lines from `knowledge/NPCT75x.md`; the full §1-10.88 dossier survives only in git history (`git show c49f08a^:knowledge/NPCT75x.md`) | Cross-referencing older findings; AGENTS.md still points at older sections | User decision to restore/merge the full dossier with the newer sections. |
 
 ## 4. Hardware
