@@ -196,6 +196,23 @@ def cap_sweep():
         call("getcap_" + label, 0x17A, struct.pack(">III", cap, prop, count))
 
 
+def hidden_probe():
+    """Probe standard read-only commands that are absent from the advertised
+    COMMANDS list.  The vendor dispatch table demonstrably has hidden entries
+    (0x20000212 dispatches but is not advertised), so absence from the census
+    does not prove absence from the firmware.  FirmwareRead (0x179) is the
+    read-only standard command that would return firmware bytes.
+    """
+    print("-- hidden standard command probe (read-only) --")
+    for seq in (0, 1, 0xFFFFFFFF):
+        call(f"firmwareread_{seq:#x}", 0x179, struct.pack(">I", seq))
+    # AC_GetCapability: an attached component would be a separate backdoor
+    # surface.  Invalid handles just error; the command is read-only.
+    for ac in (0x81000000, 0x81000001):
+        call(f"ac_getcap_{ac:#x}", 0x194,
+             struct.pack(">IIII", ac, 0, 0, 0x40))
+
+
 def mmio_dump():
     data = os.pread(FD, 0x5000, 0)
     non_ff = [(i, b) for i, b in enumerate(data) if b != 0xFF]
@@ -220,6 +237,7 @@ def main():
         vendor(0x20000216)
         mmio_dump()
         cap_sweep()
+        hidden_probe()
 
         # ALGS census (cap 0 = ALGS, property 0)
         call("getcap_algs", 0x17A, struct.pack(">III", 0, 0, 0x100))
