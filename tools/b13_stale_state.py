@@ -170,9 +170,9 @@ def rsa_template(attrs, scheme=None, sym=(0x0006, 0x0080, 0x0043)):
             + s + sc + u16(2048) + u32(0) + tpm2b(b""))
 
 
-def create_primary(send, public):
+def create_primary(send, public, hier=0x40000001):
     params = tpm2b(tpm2b(b"") + tpm2b(b"")) + tpm2b(public) + tpm2b(b"") + u32(0)
-    return send(build(0x131, params, handles=u32(0x40000001),
+    return send(build(0x131, params, handles=u32(hier),
                       auth_area=pw_auth()))
 
 
@@ -231,6 +231,16 @@ def load_two(send, parent, auth1, pub1, auth2, pub2):
     return h1, h2, rc_of(r)
 
 
+def ecc_public(attrs=0x40472):
+    return (u16(0x0023) + u16(0x000B) + u32(attrs) + tpm2b(b"")
+            + u16(0x0010) + u16(0x0010) + u16(0x0003) + u16(0x0010) + bytes(4))
+
+
+def primary_pub(resp):
+    n = int.from_bytes(resp[18:20], "big")
+    return resp[20:20 + n]
+
+
 def run_tests(send, label):
     print(f"== {label}")
     A = b"\x11" * 8
@@ -271,6 +281,33 @@ def run_tests(send, label):
               f"(must be ATTRIBUTES if no staleness)")
         flush(send, h2)
     flush(send, parent)
+
+    # --- C: stale hierarchy seed across primary slot reuse ---------------
+    # Primaries are deterministic from (hierarchy seed, template).  If a
+    # reused slot leaked the previous primary's seed, the owner primary
+    # would equal the endorsement primary.  The second endorsement primary
+    # is the determinism control.
+    def mk(hier):
+        r = create_primary(send, ecc_public(), hier=hier)
+        if rc_of(r) != 0:
+            return None, None
+        h = int.from_bytes(r[10:14], "big")
+        pub = primary_pub(r)
+        flush(send, h)
+        return h, pub
+
+    h1, p1 = mk(0x4000000B)   # endorsement
+    h2, p2 = mk(0x40000001)   # owner
+    h3, p3 = mk(0x4000000B)   # endorsement again (control)
+    if None in (h1, h2, h3):
+        print("  test C could not create all primaries")
+    else:
+        log(test="stale_seed", label=label, slot_reuse=(h1 == h2 == h3),
+            endorsement_deterministic=(p1 == p3), owner_differs=(p1 != p2))
+        print(f"  C slot reuse: {h1:#x}/{h2:#x}/{h3:#x} same={h1 == h2 == h3}")
+        print(f"  endorsement deterministic: {p1 == p3} (must be True)")
+        print(f"  owner primary differs from endorsement: {p1 != p2} "
+              f"(False would mean seed leak)")
 
 
 def main(argv):
