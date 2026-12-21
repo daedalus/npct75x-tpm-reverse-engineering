@@ -1,3 +1,15 @@
+## 10.106 TPMScan dataset cross-checks: command set identical across units, no key or nonce-point reuse (2026-12-21)
+
+**Scope.** Offline checks on the cloned dataset (same source as §10.105), all NTC firmware versions where present.
+
+**Command set.** The `commandIndex` values in `Capability_commands.txt` for NTC 7.2.2.0, normalized (vendor entries are stored as `0x200..0x216`; wire codes are `0x20000000 | idx`), are exactly the 113 codes in our own census (`out/probe_20261209/tpm-dossier.json`): sets equal, no additions, no omissions. The same firmware exposes the same command surface on another unit.
+
+**Key generation has no bias.** `Keygen:ECC_0x0003.csv` private keys (TPM-generated): on 7.2.2.0, 508/1000 have the top bit set, minimum bit length 246, zero duplicates - indistinguishable from uniform. No NTC version shows a forced MSB in generated keys, so the ECSCHNORR nonce MSB forcing (§10.105) is specific to nonce generation, not a global RNG defect.
+
+**No nonce-point reuse.** ECDAA nonce points (P-256, P-384, BN-256) are 1000/1000 unique per file, and no nonce point occurs across algorithms. Combined with the zero duplicate recomputed ECDSA/ECSCHNORR nonces (§10.105), no nonce-reuse key-recovery path exists in this dataset.
+
+**Goal check.** These are chip-crypto validations, not a firmware read path; the dump objective is unchanged.
+
 ## 10.105 TPMScan dataset mined offline: ECSCHNORR nonce MSB is forced on 7.2.2.0, no ECDSA timing left (2026-12-21)
 
 **Trigger.** The user made the TPMScan artifact available at `~/code/tpmscan-artifact`. Its `tpmscan-dataset` submodule (1.3 GB, cloned from `crocs-muni/tpmscan-dataset`) contains per-machine CSVs from `tpm2-algtest` that include, for each ECC signature, the digest, `signature_r/s`, the **private key**, the nonce point and the measured duration. That makes the nonces recomputable offline: `k = s^-1(e + r x) mod n` (ECDSA), `k = s - r x mod n` (ECSCHNORR).
