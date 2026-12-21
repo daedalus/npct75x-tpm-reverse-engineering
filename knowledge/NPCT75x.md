@@ -1,3 +1,15 @@
+## 10.108 B7 chip differential executed (authorized risk probe): context integrity is strictly verified (2026-12-21)
+
+**Authorization.** User: "go for risk bearing probe" - explicit go for the §10.99 chip differential, accepting the wedge/S3 risk. Harness `tools/b7_context_tamper.py --live` (raw TIS loc0; sim reference rerun first and identical). One module-load session; no locality beyond 0; no state-changing TPM command.
+
+**Result (evidence `out/b7_session_20261221/`).** ContextSave of an RSA-2048 owner primary yields a 1794-byte blob (`seq=1, savedHandle=0x80000000, hierarchy=0x40000001`). The untouched blob reloads (control, handle 0x80000001, flushed). Every mutant is rejected:
+- `sequence ± 1`, `hierarchy -> PLATFORM/NULL`, all 14 single-bit flips inside the blob, truncation by 1 and extension by 1: `0x1DF INTEGRITY(parameter 1)`;
+- `savedHandle -> 0`: `0x1C4 VALUE(parameter 1)`;
+- first-byte flip: `0x95 SIZE`.
+No mutant loaded, no transport stall, no abort. Baselines byte-identical afterwards; module unloaded, abrmd restarted, `tpm_re recover --check-only` healthy. No S3 needed.
+
+**Interpretation.** The chip verifies the context blob's integrity before parsing or trusting saved state, exactly like the reference. Unlike the SA-006 Name path, context handling does not reuse unverified state. Negative for this backdoor class. The context blob is encrypted and integrity-protected, so it is not a firmware read path either.
+
 ## 10.107 TPMScan dataset: no shared-prime or ROCA weakness in 7000 Nuvoton RSA keys (2026-12-21)
 
 **Scope.** Offline check of every `Keygen:RSA_2048.csv` in the cloned dataset (7 NTC firmware versions, 1000 keys each). Columns are `n, e, p, d, duration`, so each key's full factorisation is available.
