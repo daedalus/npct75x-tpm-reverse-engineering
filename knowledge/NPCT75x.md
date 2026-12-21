@@ -1,3 +1,16 @@
+## 10.99 B7 offline: context-blob tamper differential vs libtpms (2026-12-21)
+
+**Motivation.** SA-006/VRT0010 (§10.90) showed this TPM family can trust stale, unverified state across object-slot reuse. A context blob is the other place where saved state must be integrity-checked before it is trusted. Harness: `tools/b7_context_tamper.py` (libtpms 0.9.2 in-process; no chip code, no root).
+
+**Reference result.** ContextSave of an RSA-2048 owner primary yields `sequence=1, savedHandle=0x80000000, hierarchy=0x40000001, contextBlob=1240 B`. The untouched blob reloads (control, new handle 0x80000001, flushed after). Every mutant is rejected:
+- `sequence ± 1`, `hierarchy -> PLATFORM/NULL`, blob truncated by 1, blob + 1 zero byte: `0x1DF INTEGRITY(parameter 1)`;
+- `savedHandle -> 0`: `0x1C4 VALUE(parameter 1)`;
+- flip of bit 0 of the first blob byte: `0x95 SIZE` (the first field is length/version-like);
+- 14 single-bit flips spread over the blob (including the last two bytes): all `0x1DF INTEGRITY(parameter 1)`.
+So the reference verifies the blob integrity before parsing or using any saved state, and no mutant is accepted.
+
+**Chip differential - pending, needs a decision.** The same mutations on the NPCT75x would test whether this firmware is as strict (the SA-006 precedent makes it a real question, not a formality). It needs a live session with transient objects only, but a tampered `ContextLoad` could in principle hit a parsing bug and wedge the TPM, so it is excluded under the standing no-reboot constraint. Mutation set is deliberately same-size to bound that risk if it is ever authorized.
+
 ## 10.98 Hidden read-only standard commands probed: FirmwareRead and AC_GetCapability are not dispatched (2026-12-21)
 
 **Trigger.** Active firmware-dump goal resumed. The advertised COMMANDS list is not the full dispatch table: `0x20000212` (LockPreConfig) dispatches although it is not advertised (§10.1, §10.89). So a standard command absent from the census might still be implemented - and `TPM2_FirmwareRead` (0x179) is the read-only standard command whose whole purpose is returning firmware bytes during a field upgrade.
