@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
-"""B7 offline: ContextSave/ContextLoad tamper differential vs libtpms.
+"""B7: ContextSave/ContextLoad tamper differential (libtpms reference + chip).
 
-Motivation: SA-006/VRT0010 (10.90) proved this TPM family can use stale or
+Motivation: SA-006/VRT0010 (10.90) proved this TPM family can trust stale,
 unverified state across object-slot reuse.  A context blob is the other
-place where the TPM must verify integrity before trusting saved state.
-This harness builds a valid context blob on the libtpms reference, mutates
-it structurally (bit flips, size changes, sequence/handle/hierarchy
-edits), and records how the reference validates each mutant.  It is the
-offline half of B7; the chip half (and the S3-persistence part) needs an
-authorized live session.
+place where saved state must be integrity-checked before it is trusted.
 
-No chip code, no hardware, no root.  Output is a table plus a JSON file.
+Modes
+  --sim    libtpms 0.9.2 in-process (no hardware, no root).
+  --live   raw TIS locality 0 via /dev/tpmmmio.  RISK-BEARING: a tampered
+           ContextLoad could hit a parsing bug and wedge the TPM.  The user
+           authorized this probe on 2026-12-21; S3 recovery
+           (`python3 -m tpm_re recover`) is the fallback.  Same-size bit
+           flips run first; size-changing mutants run last; any transport
+           stall aborts the remaining mutants.
+
+Choreography for --live (AGENTS.md):
+    sudo systemctl stop tpm2-abrmd
+    sudo insmod tools/tpm_mmio/tpmmmio.ko
+    sudo python3 tools/b7_context_tamper.py --live
+    sudo rmmod tpmmmio && sudo systemctl start tpm2-abrmd
 """
 import importlib.util
 import json
@@ -34,6 +42,8 @@ def rc_of(resp):
 
 
 class Sim:
+    """In-process libtpms chassis."""
+
     def __init__(self):
         spec = importlib.util.spec_from_file_location(
             "a5", os.path.join(REPO, "tools/a5_diff.py"))
@@ -41,29 +51,53 @@ class Sim:
         spec.loader.exec_module(self.a5)
         self.send(build(0x144, b"\x00\x00"))  # Startup(CLEAR)
 
-    def send(self, cmd, retry=True):
-        for _ in range(6 if retry else 1):
+    def send(self, cmd):
+        for _ in range(6):
             resp = self.a5.sim_send(cmd)
             if rc_of(resp) != 0x922:  # transient RETRY
                 return resp
         return resp
-
-    @staticmethod
-    def pw():
-        entry = u32(0x40000009) + tpm2b(b"") + b"\x01" + tpm2b(b"")
-        return u32(len(entry)) + entry
-
-    def create_primary(self, hier, public):
-        params = tpm2b(tpm2b(b"") + tpm2b(b"")) + tpm2b(public) + tpm2b(b"") + u32(0)
-        r = self.send(build(0x131, params, handles=u32(hier),
-                           auth_area=self.pw()))
-        return int.from_bytes(r[10:14], "big")
 
     def context_save(self, handle):
         return self.send(build(0x162, handles=u32(handle)))
 
     def context_load(self, blob_cmd):
         return self.send(build(0x161, blob_cmd))
+
+    def close(self):
+        pass
+
+
+class Live:
+    """Raw TIS loc0 through /dev/tpmmmio (transport reused from b13)."""
+
+    def __init__(self):
+        spec = importlib.util.spec_from_file_location(
+            "b13", os.path.join(REPO, "tools/b13_stale_state.py"))
+        self.b13 = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.b13)
+        self.t = self.b13.Live()
+        if not self.t.request():
+            raise SystemExit("locality 0 request failed")
+        self.stalled = False
+
+    def send(self, cmd):
+        resp = self.t.send(cmd)
+        if resp is None:
+            self.stalled = True
+        return resp
+
+    def context_save(self, handle):
+        return self.send(build(0x162, handles=u32(handle)))
+
+    def context_load(self, blob_cmd):
+        return self.send(build(0x161, blob_cmd))
+
+    def close(self):
+        try:
+            self.t.relinquish()
+        except OSError:
+            pass
 
 
 def rsa_template():
@@ -78,46 +112,55 @@ def parse_context(resp):
     p = resp[10:]
     seq, handle, hier = struct.unpack(">QII", p[:16])
     n = struct.unpack(">H", p[16:18])[0]
-    blob = p[18:18 + n]
     return {"sequence": seq, "savedHandle": handle, "hierarchy": hier,
-            "blob": blob, "trailer": p[18 + n:]}
+            "blob": p[18:18 + n], "trailer": p[18 + n:]}
 
 
 def marshal_context(seq, handle, hier, blob):
     return struct.pack(">QII", seq, handle, hier) + tpm2b(blob)
 
 
-def main():
-    sim = Sim()
-    parent = sim.create_primary(RH_OWNER, rsa_template())
-    resp = sim.context_save(parent)
-    if rc_of(resp) != 0:
-        raise SystemExit(f"ContextSave failed: {rc_of(resp):#x}")
-    ctx = parse_context(resp)
-    print(f"context: seq={ctx['sequence']} handle={ctx['savedHandle']:#x} "
+def run(tpm, label):
+    print(f"== {label}")
+    params = (tpm2b(tpm2b(b"") + tpm2b(b"")) + tpm2b(rsa_template())
+              + tpm2b(b"") + u32(0))
+    pw = u32(0x40000009) + tpm2b(b"") + b"\x01" + tpm2b(b"")
+    r = tpm.send(build(0x131, params, handles=u32(RH_OWNER),
+                       auth_area=u32(len(pw)) + pw))
+    if rc_of(r) != 0:
+        print(f"  CreatePrimary failed: {rc_of(r):#x}")
+        return []
+    parent = int.from_bytes(r[10:14], "big")
+    r = tpm.context_save(parent)
+    if rc_of(r) != 0:
+        print(f"  ContextSave failed: {rc_of(r):#x}")
+        return []
+    ctx = parse_context(r)
+    print(f"  context: seq={ctx['sequence']} handle={ctx['savedHandle']:#x} "
           f"hier={ctx['hierarchy']:#x} blob={len(ctx['blob'])}B "
           f"trailer={len(ctx['trailer'])}B")
 
     results = []
 
-    def try_load(label, seq, handle, hier, blob, retry=True):
-        cmd = marshal_context(seq, handle, hier, blob)
-        r = sim.context_load(cmd)
+    def try_load(tag, seq, handle, hier, blob):
+        if getattr(tpm, "stalled", False):
+            results.append({"label": tag, "aborted": True})
+            return
+        r = tpm.context_load(marshal_context(seq, handle, hier, blob))
         rc = rc_of(r)
         loaded = (int.from_bytes(r[10:14], "big")
                   if rc == 0 and len(r) >= 14 else None)
-        results.append({"label": label, "rc": rc, "loaded": loaded,
+        results.append({"label": tag, "rc": rc, "loaded": loaded,
                         "blob_len": len(blob)})
-        print(f"  {label:<34} rc={rc:#05x} {decode_rc(rc)}"
+        print(f"  {tag:<34} rc={rc if rc is None else f'{rc:#05x}'} "
+              f"{decode_rc(rc) if rc else ''}"
               f"{'' if loaded is None else f' loaded={loaded:#x}'}")
         if loaded is not None:
-            sim.send(build(0x165, u32(loaded)))  # FlushContext
-        return rc
+            tpm.send(build(0x165, u32(loaded)))  # FlushContext
 
-    # Control: an untouched blob round-trips.
+    # Control first.
     try_load("control", ctx["sequence"], ctx["savedHandle"],
              ctx["hierarchy"], ctx["blob"])
-
     # Structural edits outside the blob.
     try_load("sequence+1", ctx["sequence"] + 1, ctx["savedHandle"],
              ctx["hierarchy"], ctx["blob"])
@@ -128,40 +171,51 @@ def main():
              RH_PLATFORM, ctx["blob"])
     try_load("hierarchy->NULL", ctx["sequence"], ctx["savedHandle"],
              RH_NULL, ctx["blob"])
-
-    # Size edits.
-    try_load("blob truncated by 1", ctx["sequence"], ctx["savedHandle"],
-             ctx["hierarchy"], ctx["blob"][:-1])
-    try_load("blob + 1 zero byte", ctx["sequence"], ctx["savedHandle"],
-             ctx["hierarchy"], ctx["blob"] + b"\x00")
-
-    # Single-bit flips spread across the blob (size preserved).
+    # Same-size bit flips over the blob.
     step = max(1, len(ctx["blob"]) // 12)
     for off in range(0, len(ctx["blob"]), step):
         mutated = bytearray(ctx["blob"])
         mutated[off] ^= 0x01
         try_load(f"flip bit0 @{off}", ctx["sequence"], ctx["savedHandle"],
                  ctx["hierarchy"], bytes(mutated))
-    # Last byte and the byte just before it (likely integrity tag).
     for off in (len(ctx["blob"]) - 1, len(ctx["blob"]) - 2):
         mutated = bytearray(ctx["blob"])
         mutated[off] ^= 0x80
         try_load(f"flip bit7 @{off}", ctx["sequence"], ctx["savedHandle"],
                  ctx["hierarchy"], bytes(mutated))
+    # Size-changing mutants last (riskiest parsing shapes).
+    try_load("blob truncated by 1", ctx["sequence"], ctx["savedHandle"],
+             ctx["hierarchy"], ctx["blob"][:-1])
+    try_load("blob + 1 zero byte", ctx["sequence"], ctx["savedHandle"],
+             ctx["hierarchy"], ctx["blob"] + b"\x00")
 
-    accepted = [r for r in results if r["rc"] == 0]
-    tampered_accepted = [r for r in accepted if r["label"] != "control"]
-    print(f"\naccepted: {len(accepted)} (control must be 1); "
-          f"tampered accepted: {len(tampered_accepted)}")
+    accepted = [x for x in results if x.get("rc") == 0]
+    tampered = [x for x in accepted if x["label"] != "control"]
+    aborted = [x for x in results if x.get("aborted")]
+    print(f"  accepted: {len(accepted)} (control must be 1); "
+          f"tampered accepted: {len(tampered)}; aborted: {len(aborted)}")
+    return results
+
+
+def main(argv):
+    if "--live" in argv:
+        tpm = Live()
+        try:
+            results = run(tpm, "NPCT75x live")
+        finally:
+            tpm.close()
+    else:
+        tpm = Sim()
+        results = run(tpm, "libtpms 0.9.2 reference")
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    json.dump({"context": {"sequence": ctx["sequence"],
-                           "savedHandle": ctx["savedHandle"],
-                           "hierarchy": ctx["hierarchy"],
-                           "blob_len": len(ctx["blob"])},
-               "results": results}, open(OUT, "w"), indent=1)
+    json.dump({"results": results}, open(OUT, "w"), indent=1)
     print(f"wrote {OUT}")
-    return 0 if len(accepted) == 1 and not tampered_accepted else 1
+    if not results:
+        return 1
+    accepted = [x for x in results if x.get("rc") == 0]
+    tampered = [x for x in accepted if x["label"] != "control"]
+    return 0 if len(accepted) == 1 and not tampered else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv))
