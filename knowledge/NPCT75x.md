@@ -1,3 +1,11 @@
+## 10.102 Dispatch map completed for read-only standard commands; public-only object oracle dead end (2026-12-21)
+
+**Hidden standard commands.** With invalid handles (no state can change), the remaining standard commands absent from the advertised list were probed: `EncryptDecrypt` (0x164), `EncryptDecrypt2` (0x193), `CertifyX509` (0x197) - all `0x143 TPM_RC_COMMAND_CODE`, joining `FirmwareRead` (0x179) and `AC_GetCapability` (0x194) (§10.98). Every missing standard command that could be probed read-only is not dispatched. The unprobed remainder are state-changing by definition (`PCR_SetAuthPolicy/Value`, `FieldUpgrade*`, `SetAlgorithmSet`, `ACT_SetTimeout`) or need a valid object (`AC_Send`, `Policy_AC_SendSelect`).
+
+**Stale sensitive-key oracle - dead end (offline, libtpms).** To test whether a reused slot leaks stale *key material*, the plan was to load a public-only external object into a flushed key's slot and observe whether a private operation reuses the old private part. Public-only RSA objects do load (`LoadExternal` with empty inPrivate, attrs 0x420/0x440), but `Sign` on them fails `0x12F AUTH_UNAVAILABLE` before any key use - the object has no sensitive area, so the oracle cannot be driven. KEYEDHASH external objects with a sensitive area are rejected by libtpms's LoadExternal validation (`TYPE(p1)`, `SCHEME(p2)` or `KEY_SIZE(p1)` depending on scheme/key size/unique). No chip command was sent for this sub-test; the negative is reference-only.
+
+**Hygiene.** The live session (loc0, default-safe commands only) left baselines byte-identical; module unloaded, abrmd restarted, TPM healthy, no reboot. Evidence: `out/ro_session_20261218/ro_run7.txt`, `ro_session_run7.jsonl`.
+
 ## 10.101 B14: no stale session state across session-slot reuse (2026-12-21)
 
 **Motivation.** B13 (§10.100) showed object slots do not leak authValue/attributes. The parallel question for session slots: after a session is flushed, does the next session in the same slot inherit nonce/key state? If yes, an attacker could forge HMACs for a session they do not own.
