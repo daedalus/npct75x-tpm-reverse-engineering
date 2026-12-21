@@ -39,6 +39,8 @@ The control succeeding on the same S2 handle proves the stale rejection is about
 
 **Interpretation.** The SA-006 defect is specific to the Name used by ActivateCredential's credential integrity path; it does not extend to the loaded object's authValue or attributes. Slot reuse overwrites those fields correctly on FW 7.2.2.0. Negative for this backdoor class.
 
+**C - stale hierarchy seed (added later the same day).** Primaries are deterministic from (hierarchy seed, template), so a leaked seed is observable as equal public areas. Endorsement primary created and flushed, owner primary created into the same slot, endorsement primary again: slot `0x80000000` in all three; the two endorsement primaries are byte-identical (determinism control) and the owner primary differs. No seed leak across primary slot reuse - hierarchy isolation holds. (Only CreatePrimary was sent; transient slots only, baselines unchanged, no reboot.)
+
 ## 10.99 B7 offline: context-blob tamper differential vs libtpms (2026-12-21)
 
 **Motivation.** SA-006/VRT0010 (§10.90) showed this TPM family can trust stale, unverified state across object-slot reuse. A context blob is the other place where saved state must be integrity-checked before it is trusted. Harness: `tools/b7_context_tamper.py` (libtpms 0.9.2 in-process; no chip code, no root).
