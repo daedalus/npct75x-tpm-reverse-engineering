@@ -211,6 +211,11 @@ def hidden_probe():
     for ac in (0x81000000, 0x81000001):
         call(f"ac_getcap_{ac:#x}", 0x194,
              struct.pack(">IIII", ac, 0, 0, 0x40))
+    # Remaining unadvertised standard commands that cannot change state with
+    # an invalid transient handle: EncryptDecrypt, EncryptDecrypt2, CertifyX509.
+    for code in (0x164, 0x193, 0x197):
+        call(f"hidden_{code:#x}", code, b"",
+             handles=struct.pack(">I", 0x80000000))
 
 
 def mmio_dump():
