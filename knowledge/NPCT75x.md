@@ -1,3 +1,24 @@
+## 10.104 Internet research sweep II: TPMScan on NPCT75x 7.2.2.0 and the TPM-attack literature (2026-12-21)
+
+**Trigger.** User: "research more internet on TPM RE". This sweep targeted published TPM reverse-engineering and attack work; the full TPMScan paper was downloaded and searched locally (`/tmp/opencode/tpmscan.txt` from the TCHES 2024 PDF).
+
+**TPMScan (Svenda et al., TCHES 2024) - our exact chip and firmware.** The study covered 78 TPM versions from 6 vendors. **NTC 7.2.2.0 is one of only two chips for which they collected orders-of-magnitude more data** (248 managed university computers plus volunteers), so its statements about our firmware are backed by a large sample:
+- **ECSCHNORR nonce MSB is always 1** on 7.2.2.0 - a static bias of one bit ("too little to practically attack schemes on 256-bit curves", but a clear implementation-testing/certification gap; their note specifically cites Nuvoton's ANSSI-CC-2020/21 certificate for 7.2.2.0).
+- **ECDAA signatures from 7.2.2.0 do not validate under any published TCG revision** they checked.
+- **"Impossible MSB was detected for the Nuvoton 7.2.2.0 version"** in the Endorsement Key analysis: the EK modulus MSB was never observed from on-chip RSA generation, so the EK was likely generated externally (HSM) and injected - consistent with our Nuvoton-signed EK certificate.
+- Timing: they observed ECC timing dependence on Nuvoton firmware, including 7.2.0.1 ECDSA plus keygen/ECSCHNORR/ECDAA on NIST P-384, and older 1.3.x leaks outside ECDSA. No ECDSA timing leak is reported for 7.2.2.0, consistent with SA-002 being fixed there.
+The TPMScan artifact (raw data, `crocs-muni/tpmscan-artifact`, IACR artifact a17) is public and could be mined offline for the NTC 7.2.2.0 samples as a follow-up.
+
+**Other prior work verified in the sweep.**
+- **TPM-Fail** (2019): ECDSA nonce leakage via timing on Intel fTPM and STM dTPM; Nuvoton 1.3.2.8 was the constant-time-for-ECDSA outlier.
+- **Quarkslab, CVE-2023-1017/1018** (2023): the TPM firmware updates they could obtain were encrypted, and hardware TPMs provide no debugging/monitoring interface - the same observability wall documented here.
+- **faulTPM** (2023): voltage fault injection into AMD's fTPM via the AMD-SP - full TPM state compromise, but fTPM-specific and hardware-intensive.
+- **ESP32-V3 firmware-encryption break** (eprint 2023/090): power side-channel on the AES accelerator recovers the firmware-encryption key - the closest published analogue of this project's A1 avenue, requiring a physical measurement setup.
+- **Raelize "There Will Be Glitches"** (2018): voltage glitching to bypass debug locks and extract MCU firmware - hardware.
+- **BSI study on TPM 2.0 FDE** (2024) and the Intel-DCI BitLocker forensic paper: bus/debug-host attacks on key release, not on-die firmware readout.
+
+**Applicability.** None of this yields a host-side read path for NPCT75x firmware; every successful firmware-key recovery in the literature is a physical side-channel/glitch attack. TPMScan adds chip-specific facts (nonce bias, invalid ECDAA, likely injected EK) and an offline artifact worth analyzing. The dump remains blocked on hardware, as `BLOCKERS.md` records.
+
 ## 10.103 Internet prior-art sweep: no public NPCT75x firmware dump/decryption (2026-12-21)
 
 **Trigger.** User: "search the internet for previous work." Searches covered NPCT75x firmware extraction/decryption, Nuvoton TPM update keys, TPM firmware dump/JTAG, and the VRT0010 advisory. Only load-bearing results were admitted, and the two GitHub sources were fetched directly.
