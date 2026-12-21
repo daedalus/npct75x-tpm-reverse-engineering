@@ -1,3 +1,18 @@
+## 10.100 B13: stale authValue/attributes do not survive slot reuse (SA-006 does not generalize) (2026-12-21)
+
+**Motivation.** SA-006/VRT0010 (§10.90) showed a stale object *Name* is trusted from a reused transient slot. The obvious next question for the "backdoor" goal: do a stale *authValue* or stale *objectAttributes* survive slot reuse too? Either would be a far more powerful backdoor.
+
+**Harness.** `tools/b13_stale_state.py`, with `--sim` (libtpms 0.9.2) and `--live` (raw TIS loc0). Transient objects only: CreatePrimary storage parent, Create + Load two keys into the same slot (verified: both at 0x80000001 in every phase), FlushContext between them, password sessions only (no StartAuthSession), no NV, no policy, no vendor command. Live run: one module-load session, cleanup verified (module unloaded, abrmd active, baselines byte-identical 213/204/216, `tpm_re recover --check-only` healthy). No reboot.
+
+**A - stale authValue.** key1 with auth A loaded and flushed; key2 with auth B loaded into the same slot:
+- `HMAC(key2)` with auth B: rc=0 (control, both firmwares);
+- with auth A: `0x9A2 BAD_AUTH` on **both** chip and libtpms;
+- with random auth C: `0x9A2 BAD_AUTH` on both.
+
+**B - stale attributes.** RSA sign key loaded and flushed; RSA decrypt-only key loaded into the same slot; `Sign` on it: `0x19C KEY(handle 1)` on the chip, same on libtpms. Rejected - no sign capability inherited.
+
+**Interpretation.** The SA-006 defect is specific to the Name used by ActivateCredential's credential integrity path; it does not extend to the loaded object's authValue or attributes. Slot reuse overwrites those fields correctly on FW 7.2.2.0. Negative for this backdoor class.
+
 ## 10.99 B7 offline: context-blob tamper differential vs libtpms (2026-12-21)
 
 **Motivation.** SA-006/VRT0010 (§10.90) showed this TPM family can trust stale, unverified state across object-slot reuse. A context blob is the other place where saved state must be integrity-checked before it is trusted. Harness: `tools/b7_context_tamper.py` (libtpms 0.9.2 in-process; no chip code, no root).
