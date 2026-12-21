@@ -1,3 +1,16 @@
+## 10.103 Internet prior-art sweep: no public NPCT75x firmware dump/decryption (2026-12-21)
+
+**Trigger.** User: "search the internet for previous work." Searches covered NPCT75x firmware extraction/decryption, Nuvoton TPM update keys, TPM firmware dump/JTAG, and the VRT0010 advisory. Only load-bearing results were admitted, and the two GitHub sources were fetched directly.
+
+**Public prior art found.**
+- `fishilico/tpm-firmware` (analysis of TPM firmware updates, Dell TPM 1.2/2.0 samples): "all the updates seen so far seem to be encrypted or compressed with an unknown algorithm (the entropy of their contents is high)". No decryption method is published; it confirms the opaque-payload situation is general, not NPCT75x-specific.
+- `NoobieDog/TPM-Sniffing` (bus-capture index for BitLocker/LUKS key recovery): rows for NPCT650/NPCT750/NPCT760 machines describe clipping the SPI bus or the BIOS flash chip to sniff TPM traffic. That recovers keys in transit, not on-die firmware; the table documents no NPCT75x debug header. Our unit is LPC-attached, so the SPI-clip method does not even apply.
+- Nuvoton advisory index and the 2026 CC Security Target Lite for NPCT7xx (7.2.5.1): no maintenance interface, upgradeable software is ECDSA P-384-verified and never exposed in plaintext. The ST also states the internal firmware version is reported through `TPM_PT_VENDOR_STRING_3`.
+
+**What this changes.** Nothing on the dump path: no public tool, key or technique for NPCT75x firmware extraction exists; public work agrees the payloads are encrypted and the debug interface is absent. The bus-sniffing ecosystem targets keys in transit and needs a hardware capture front end, which this host lacks.
+
+**What it suggests.** Only hardware-assisted routes remain (SPI/LPC capture, chip-off, EM/fault), matching `BLOCKERS.md`. No host-side step is added.
+
 ## 10.102 Dispatch map completed for read-only standard commands; public-only object oracle dead end (2026-12-21)
 
 **Hidden standard commands.** With invalid handles (no state can change), the remaining standard commands absent from the advertised list were probed: `EncryptDecrypt` (0x164), `EncryptDecrypt2` (0x193), `CertifyX509` (0x197) - all `0x143 TPM_RC_COMMAND_CODE`, joining `FirmwareRead` (0x179) and `AC_GetCapability` (0x194) (§10.98). Every missing standard command that could be probed read-only is not dispatched. The unprobed remainder are state-changing by definition (`PCR_SetAuthPolicy/Value`, `FieldUpgrade*`, `SetAlgorithmSet`, `ACT_SetTimeout`) or need a valid object (`AC_Send`, `Policy_AC_SendSelect`).
