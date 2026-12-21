@@ -1,3 +1,14 @@
+## 10.107 TPMScan dataset: no shared-prime or ROCA weakness in 7000 Nuvoton RSA keys (2026-12-21)
+
+**Scope.** Offline check of every `Keygen:RSA_2048.csv` in the cloned dataset (7 NTC firmware versions, 1000 keys each). Columns are `n, e, p, d, duration`, so each key's full factorisation is available.
+
+**Result.**
+- 7000 keys, all exponent 65537, all `p` and `q = n/p` exactly 1024 bits and dividing `n`.
+- **Zero duplicate prime factors** across all 14,000 factors (p and q of every key, all versions pooled). Two RSA moduli share a prime iff a factor value repeats, so this is an exact shared-prime test: no pair of Nuvoton keys is co-factorable.
+- `n mod 11` takes every residue 1-10, so no ROCA fingerprint.
+
+**Interpretation.** Nuvoton's TPM RSA key generation shows no RNG-repeat or ROCA-style backdoor in this dataset. Negative result; it does not touch the firmware readout question.
+
 ## 10.106 TPMScan dataset cross-checks: command set identical across units, no key or nonce-point reuse (2026-12-21)
 
 **Scope.** Offline checks on the cloned dataset (same source as §10.105), all NTC firmware versions where present.
