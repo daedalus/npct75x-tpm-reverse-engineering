@@ -131,63 +131,70 @@ def run(tpm, label):
         print(f"  CreatePrimary failed: {rc_of(r):#x}")
         return []
     parent = int.from_bytes(r[10:14], "big")
-    r = tpm.context_save(parent)
-    if rc_of(r) != 0:
-        print(f"  ContextSave failed: {rc_of(r):#x}")
-        return []
-    ctx = parse_context(r)
-    print(f"  context: seq={ctx['sequence']} handle={ctx['savedHandle']:#x} "
-          f"hier={ctx['hierarchy']:#x} blob={len(ctx['blob'])}B "
-          f"trailer={len(ctx['trailer'])}B")
-
     results = []
+    try:
+        r = tpm.context_save(parent)
+        if rc_of(r) != 0:
+            print(f"  ContextSave failed: {rc_of(r):#x}")
+            return []
+        ctx = parse_context(r)
+        print(f"  context: seq={ctx['sequence']} "
+              f"handle={ctx['savedHandle']:#x} "
+              f"hier={ctx['hierarchy']:#x} blob={len(ctx['blob'])}B "
+              f"trailer={len(ctx['trailer'])}B")
 
-    def try_load(tag, seq, handle, hier, blob):
-        if getattr(tpm, "stalled", False):
-            results.append({"label": tag, "aborted": True})
-            return
-        r = tpm.context_load(marshal_context(seq, handle, hier, blob))
-        rc = rc_of(r)
-        loaded = (int.from_bytes(r[10:14], "big")
-                  if rc == 0 and len(r) >= 14 else None)
-        results.append({"label": tag, "rc": rc, "loaded": loaded,
-                        "blob_len": len(blob)})
-        print(f"  {tag:<34} rc={rc if rc is None else f'{rc:#05x}'} "
-              f"{decode_rc(rc) if rc else ''}"
-              f"{'' if loaded is None else f' loaded={loaded:#x}'}")
-        if loaded is not None:
-            tpm.send(build(0x165, u32(loaded)))  # FlushContext
+        def try_load(tag, seq, handle, hier, blob):
+            if getattr(tpm, "stalled", False):
+                results.append({"label": tag, "aborted": True})
+                return
+            r = tpm.context_load(marshal_context(seq, handle, hier, blob))
+            rc = rc_of(r)
+            loaded = (int.from_bytes(r[10:14], "big")
+                      if rc == 0 and len(r) >= 14 else None)
+            results.append({"label": tag, "rc": rc, "loaded": loaded,
+                            "blob_len": len(blob)})
+            print(f"  {tag:<34} rc={rc if rc is None else f'{rc:#05x}'} "
+                  f"{decode_rc(rc) if rc else ''}"
+                  f"{'' if loaded is None else f' loaded={loaded:#x}'}")
+            if loaded is not None:
+                tpm.send(build(0x165, u32(loaded)))  # FlushContext
 
-    # Control first.
-    try_load("control", ctx["sequence"], ctx["savedHandle"],
-             ctx["hierarchy"], ctx["blob"])
-    # Structural edits outside the blob.
-    try_load("sequence+1", ctx["sequence"] + 1, ctx["savedHandle"],
-             ctx["hierarchy"], ctx["blob"])
-    try_load("sequence-1", max(ctx["sequence"] - 1, 0), ctx["savedHandle"],
-             ctx["hierarchy"], ctx["blob"])
-    try_load("handle->0", ctx["sequence"], 0, ctx["hierarchy"], ctx["blob"])
-    try_load("hierarchy->PLATFORM", ctx["sequence"], ctx["savedHandle"],
-             RH_PLATFORM, ctx["blob"])
-    try_load("hierarchy->NULL", ctx["sequence"], ctx["savedHandle"],
-             RH_NULL, ctx["blob"])
-    # Same-size bit flips over the blob.
-    step = max(1, len(ctx["blob"]) // 12)
-    for off in range(0, len(ctx["blob"]), step):
-        mutated = bytearray(ctx["blob"])
-        mutated[off] ^= 0x01
-        try_load(f"flip bit0 @{off}", ctx["sequence"], ctx["savedHandle"],
-                 ctx["hierarchy"], bytes(mutated))
-    for off in (len(ctx["blob"]) - 1, len(ctx["blob"]) - 2):
-        mutated = bytearray(ctx["blob"])
-        mutated[off] ^= 0x80
-        try_load(f"flip bit7 @{off}", ctx["sequence"], ctx["savedHandle"],
-                 ctx["hierarchy"], bytes(mutated))
-    # Size-changing mutants last (riskiest parsing shapes).
-    try_load("blob truncated by 1", ctx["sequence"], ctx["savedHandle"],
-             ctx["hierarchy"], ctx["blob"][:-1])
-    try_load("blob + 1 zero byte", ctx["sequence"], ctx["savedHandle"],
-             ctx["hierarchy"], ctx["blob"] + b"\x00")
+        # Control first.
+        try_load("control", ctx["sequence"], ctx["savedHandle"],
+                 ctx["hierarchy"], ctx["blob"])
+        # Structural edits outside the blob.
+        try_load("sequence+1", ctx["sequence"] + 1, ctx["savedHandle"],
+                 ctx["hierarchy"], ctx["blob"])
+        try_load("sequence-1", max(ctx["sequence"] - 1, 0),
+                 ctx["savedHandle"], ctx["hierarchy"], ctx["blob"])
+        try_load("handle->0", ctx["sequence"], 0, ctx["hierarchy"],
+                 ctx["blob"])
+        try_load("hierarchy->PLATFORM", ctx["sequence"],
+                 ctx["savedHandle"], RH_PLATFORM, ctx["blob"])
+        try_load("hierarchy->NULL", ctx["sequence"], ctx["savedHandle"],
+                 RH_NULL, ctx["blob"])
+        # Same-size bit flips over the blob.
+        step = max(1, len(ctx["blob"]) // 12)
+        for off in range(0, len(ctx["blob"]), step):
+            mutated = bytearray(ctx["blob"])
+            mutated[off] ^= 0x01
+            try_load(f"flip bit0 @{off}", ctx["sequence"],
+                     ctx["savedHandle"], ctx["hierarchy"], bytes(mutated))
+        for off in (len(ctx["blob"]) - 1, len(ctx["blob"]) - 2):
+            mutated = bytearray(ctx["blob"])
+            mutated[off] ^= 0x80
+            try_load(f"flip bit7 @{off}", ctx["sequence"],
+                     ctx["savedHandle"], ctx["hierarchy"], bytes(mutated))
+        # Size-changing mutants last (riskiest parsing shapes).
+        try_load("blob truncated by 1", ctx["sequence"],
+                 ctx["savedHandle"], ctx["hierarchy"], ctx["blob"][:-1])
+        try_load("blob + 1 zero byte", ctx["sequence"],
+                 ctx["savedHandle"], ctx["hierarchy"], ctx["blob"] + b"\x00")
+    finally:
+        # Flush the parent created above so a live run leaves no transient
+        # object behind (the 2026-12-21 run did, leaving 0x80000000 loaded).
+        if not getattr(tpm, "stalled", False):
+            tpm.send(build(0x165, u32(parent)))  # FlushContext
 
     accepted = [x for x in results if x.get("rc") == 0]
     tampered = [x for x in accepted if x["label"] != "control"]
