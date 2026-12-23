@@ -1,3 +1,44 @@
+## 10.115 Read-only census closed (caps 0x00-0x120, ECC_Parameters/Hash/TestParms) and the 0x80000000 object is our own un-flushed B7 primary; ECDSA pubkey recovery negative (2026-12-23)
+
+**Trigger.** Continuing the firmware-dump/backdoor objective. Three concrete questions were left open: (a) is the TPM capability space exhausted beyond the caps tested so far, and do the advertised read-only commands never exercised live behave normally; (b) what is the transient object at `0x80000000` returned by a live `ReadPublic`; (c) can Nuvoton's firmware-update ECDSA public key be recovered offline from the 7.2.5.1 capsule's signature blobs?
+
+**Read-only raw-MMIO census (`tools/ro_cap_sweep.py`).** One locality-0 session (`tpmmmio` loaded, `tpm2-abrmd` stopped), only read-only commands: `GetCapability`, `ECC_Parameters`, `Hash` (valid algorithms only), `TestParms` (valid ECC parameters only), `GetRandom`, `ReadPublic`, `NV_ReadPublic`, `GetTestResult`, vendor queries `0x20000204/213/216`. No state-changing command, no session, no FUM, no locality beyond 0. Identity `INTF_ID=0x00006100 DID_VID=0x00fc1050 ACCESS=0xa1 STS=0x84`; pre/post vendor baselines byte-identical (`213 ffffa700fbff7ffffbfffffffbf0ffffaaaa`, `204 0200001a`, `216` empty). Evidence: `out/ro_session_20261223/cap_sweep.txt`, `cap_sweep.jsonl`. Tests: `tests/test_ro_cap_sweep.py`.
+
+- **Capability sweep `0x00..0x120`** (property 0, count 1): exactly **10** capabilities supported — `0x00`–`0x08` and `0x100`. Of the remaining 279, 278 return `0x1C4 CAPABILITY` and `0x09` returns `0x2C4 VALUE`. Nothing hidden in `0x0D..0xFF` or `0x101..0x120`.
+- **Vendor properties** (`cap 0x100`, count 4): 3 entries: prop0 `0x00000000`, prop1 `0x00017a99`, prop2 `0x00006060`. prop1 remains the slow free-running counter (new samples: 2026-12-18T17:57Z `0x144d9`, 2026-12-21T12:42Z `0x16360`/`0x16362`, 2026-12-21T13:17Z `0x163a3`, 2026-12-23T15:29Z `0x17a99`; long spans give 30.75 s per unit). **Correction (§10.89 addendum):** prop1 is not "always odd" and does not step only by +2 — the 2026-12-21 samples are even (`0x16360`, `0x16362`); the earlier odd-only/+2 reading was a sampling artifact. prop2 is still `0x6060`.
+- **ECC_Parameters** (advertised, never sent live before): curves `0x0003`, `0x0004`, `0x0010` return 217 / 313 / 184-byte parameter blobs; `0xFFFF` → `0x1E6 CURVE (parameter 1)`.
+- **Hash** (advertised, never sent live before): `"abc"` → SHA-1 `a9993e36…`, SHA-256 `ba7816bf…`, SHA-384 `cb00753f…`; empty → SHA-256 `e3b0c442…` — all standard.
+- **TestParms** (advertised, never sent live before): ECC P-256 params → `SUCCESS`; curve `0xFFFF` → `0x1E6 CURVE (parameter 1)`.
+- **GetRandom(0)** → empty; **GetRandom(16)** → 16 bytes.
+- **NV_ReadPublic**: `0x01802006`, `0x01C00002`, `0x01C0000A` → `SUCCESS` (52-byte public areas); `0x01802099` → `0x18B HANDLE`.
+- **GetTestResult**: 225-byte blob, prop1 in the u32 at blob offset 11 (`0x00017a99`), tail unchanged.
+- **ReadPublic(0x80000000)**: `SUCCESS`, 356-byte payload; `0x80000001..3` → `0x910`.
+
+**The `0x80000000` object is our own B7 storage primary, not a backdoor.** The 356-byte payload is `TPM2B_PUBLIC` (282 B) + Name (36 B) + QualifiedName (36 B):
+- RSA (`0x0001`), nameAlg SHA-256 (`0x000B`), attrs `0x00030072` (fixedTPM, fixedParent, sensitiveDataOrigin, userWithAuth, restricted, decrypt), empty authPolicy, symmetric AES-128-CFB (`0x0006/0x0080/0x0043`), scheme NULL, keyBits 2048, exponent 0, unique = 256-byte modulus (`sha256 76f8eab382e1d00e75d8629131a4d1555acbd4c0d47dfee3dbd71960555ea7d7`);
+- `Name = SHA256(TPMT_PUBLIC)` verified = `80a828b587ca850f00e5279995aa247e96c7e48392fe9686de2384d5cba4328f`;
+- `QualifiedName = SHA256(0x40000001 || Name)` verified = `b6e31e3023bf73fc4ce7ce72d3dc26ed930e066e9e13cae97c7f676e8644f462` → **owner hierarchy**.
+
+This is exactly the `CreatePrimary` parent from `tools/b7_context_tamper.py --live` (2026-12-21): `out/b7_session_20261221/b7_live.txt` records `context: seq=1 handle=0x80000000 hier=0x40000001 blob=1794B`; the harness flushed only objects returned by `ContextLoad`, never the parent. The host has been up since 2026-12-18 13:24:39 (`uptime -s`), so the transient object persisted. `tools/b13_stale_state.py` and `b14_session_stale.py` do flush their parents. Fixed `tools/b7_context_tamper.py` to flush the parent in a `finally` block (`tpm.send(build(0x165, u32(parent)))`); the simulator run still reports `accepted: 1 (control must be 1); tampered accepted: 0; aborted: 0`. The loaded chip object clears on the next TPM reset; flushing it live would be an authorized `FlushContext(0x80000000)`.
+
+**ECDSA public-key recovery from the 7.2.5.1 signature blobs — negative.** New offline tool `tools/fw_sig_recover.py` (tests in `tests/test_fw_sig_recover.py`). The RAW DevCap file's three segments carry setup/commit signature blobs of 256/256 B (segment 1) and 96/96 B (segments 2 and 4). 96 B is the size of a raw P-384 ECDSA `r||s` signature (ANSSI NPCT7xx rev 1.59 ST: ECDSA P-384 + SHA-256 for the field upgrade). The tool checks that the 96-byte blobs are not raw P-384 public points (they are not), then for each 96-byte setup/commit signature:
+- enumerates ~700 candidate signed messages per segment (manifest, setup/commit parameter fields, every prefix of setup/commit/wire commands, suffixes, blob-removed/zeroed variants, ciphertext, segment stream, artifact digests, whole capsule);
+- hashes each with SHA-1/SHA-256/SHA-384/SHA-512/SHA3-256 (plain, left-shifted to 384 bits, double-hashed);
+- recovers the P-384 public-key candidates `Q = r^-1(sR − zG)` for each and checks for any `Q` shared between the setup and commit signatures (within or across segments).
+
+Output (`python3 tools/fw_sig_recover.py`):
+```
+capsule: /home/dclavijo/my_code/npct75x-tpm-reverse-engineering/opencode/lvfs/N4OCZNTC7251.cap
+sha256:  9edccf3cfd2b71283bb476d7fb8615d3097ec01fd775c3faf5787e9ba1b8dae9
+segment 1: commands=257 setup_blob=256B commit_blob=256B
+segment 2: commands=257 setup_blob=96B commit_blob=96B setup_blob_on_p384=False commit_blob_on_p384=False messages=711 setup_recovered_keys=18026 commit_recovered_keys=18026 same_segment_collisions=0
+segment 4: commands=257 setup_blob=96B commit_blob=96B setup_blob_on_p384=False commit_blob_on_p384=False messages=663 setup_recovered_keys=16882 commit_recovered_keys=16882 same_segment_collisions=0
+cross-segment collisions: 0
+```
+`python3 tools/fw_sig_recover.py --selftest` (synthetic P-384 key, deterministic signature) returns `selftest: expected_in_recovered=True verify=True wrong_z_rejected=True`, so the EC recovery code is exercised end to end.
+
+**Net.** The read-only command surface is now exhaustively censused; the unexplained live object was our own test leftover; the ECDSA public-key recovery attempt was negative for every tried message encoding. No firmware-dump or backdoor path was found. The dump remains blocked on physical extraction or an explicitly authorized state-changing probe — the unprobed standard command family is `FieldUpgrade*`/`PCR_*`/`SetAlgorithmSet`/`ACT_SetTimeout` (§10.102); the cheapest named test is a `TPM2_FieldUpgradeData` (`0x141`) dispatch probe.
+
 ## 10.114 Lenovo 7.2.5.1 LVFS capsule drivers analyzed: FMP provider has no GetImage, backup is the capsule payload, FUM flow uses SetPrimaryPolicy + PolicyCommandCode(0x20000200) (2026-12-23)
 
 **Trigger.** Continuing the firmware-dump objective offline. The 7.2.5.1 Lenovo LVFS capsule (`opencode/lvfs/N4OCZNTC7251.cap`, Lenovo DS580345, SHA-256 `9edccf3c…b1b8dae9`) was previously audited only for its 257-command DevCap RAW payload (`tools/fw_lenovo_capsule.py`, §10.46). Its two embedded UEFI drivers (`NuvotonFwManagementDxe.efi`, `NuvotonFmpDevice.efi`) were not analyzed in this dossier. New offline tool: `tools/lvfs_fmp_audit.py` (never opens `/dev/tpm*`, loads no module, sends no command); tests in `tests/test_lvfs_fmp_audit.py`.
