@@ -19,6 +19,16 @@ scope until that constraint is lifted. Read-only work is unaffected.
    path and the chosen-ciphertext oracle.
 4. **Restore the full dossier?** `knowledge/NPCT75x.md` was truncated by
    commit `c49f08a`; §1-10.88 survive only in git history.
+5. **Authorize one named gated probe: `TPM2_FieldUpgradeData` dispatch test?**
+   Exact wire command `80 01 00 00 00 0c 00 00 01 41 00 00` (CC `0x141`,
+   empty `TPM2B_MAX_BUFFER`), raw TIS locality 0 via `tpmmmio`. Expected if
+   not dispatched: `rc=0x143 TPM_RC_COMMAND_CODE`, no state change. If
+   dispatched it may enter the manufacturer field-upgrade path (state-changing
+   by spec). Recovery if it wedges: S3 suspend/resume via
+   `sudo python3 -m tpm_re recover`, which needs the no-reboot constraint
+   lifted for this session. §10.102 lists the unprobed standard command
+   family (`FieldUpgrade*`, `PCR_SetAuthPolicy/Value`, `SetAlgorithmSet`,
+   `ACT_SetTimeout`).
 
 ## 1. Live chip access
 

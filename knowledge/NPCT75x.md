@@ -1,3 +1,52 @@
+## 10.116 DevCap setup-command layout resolved; ECDSA signature-order sweep still negative (2026-12-23)
+
+**Trigger.** Resolving the §10.42 open note ("the putative TLV count at offset +0x16 reads 0x02070002") and extending the §10.115 ECDSA public-key recovery attempt to more candidate messages and signature orders.
+
+**Setup `0x20000200` parameter layout (verified on 7.2.0.2, 7.2.2.0 and all three 7.2.5.1 LVFS segments).** Decoder: `tpm_re`-independent `parse_setup()` in `tools/fw_sig_recover.py` (tests in `tests/test_fw_sig_recover.py`):
+
+```
+u32 manifest_len
+manifest[manifest_len]:
+    u16 manifest_tag    # 0x0044 (7.2.0.2, 7.2.2.0, 7.2.5.1 seg 1) | 0x0050 (7.2.5.1 seg 2/4)
+    u16 version_tag     # 0x0200
+    u32 new_version     # e.g. 0x07020501 = 7.2.5.1 (BCD bytes)
+    u32 old_list_len    # bytes, multiple of 6
+    u16 0x0200 || u32 old_version   # old_list_len / 6 entries
+    [u32 0]              # present in the 7.2.5.1 segments 2 and 4 only
+u32 blob_len
+u8  blob[blob_len]      # signature: 256 B (7.2.0.2, 7.2.2.0, 7.2.5.1 seg 1), 96 B (seg 2/4)
+u32 erase_start
+u32 erase_size
+```
+
+Decoded values:
+
+| Source | manifest_tag | new_version | old_versions | tail | blob_len | erase |
+| --- | --- | --- | --- | --- | --- | --- |
+| 7.2.0.2 DevCap | `0044` | `07020002` | `07020001` | - | 256 | `0x88000 + 0x39000` |
+| 7.2.2.0 DevCap | `0044` | `07020200` | `07020001, 07020002, 07020100` | - | 256 | `0x8A000 + 0x37000` |
+| 7.2.5.1 LVFS seg 1 | `0044` | `07020501` | `07020401, 07020400, 07020301, 07020300, 07020200, 07020100` | - | 256 | `0x8A000 + 0x37000` |
+| 7.2.5.1 LVFS seg 2 | `0050` | `07020501` | `07020300, 07020301, 07020400, 07020401, 07020500` | `00000000` | 96 | `0x8A000 + 0x37000` |
+| 7.2.5.1 LVFS seg 4 | `0050` | `07020501` | `07020500` | `00000000` | 96 | `0x8A000 + 0x37000` |
+
+**Where §10.42's "TLV count 0x02070002" came from.** In a bare DevCap script the command header is 10 bytes, so the old-version list byte length sits at command offset 0x16 = parameter offset 0x0c (for 7.2.2.0: `00 00 00 12` = 18). The value `0x02070002` is the little-endian u32 at parameter offset 0x06 (command offset 0x10): `version_tag 0x0200` followed by the first two bytes of `new_version 0x07020200`. It is not a count. The DevCap driver (`opencode/devcap_driver.asm` `0x1298-0x12ee`) indeed reads the big-endian u32 at command offset 0x16, divides it by 6 with the `0xaaaaaaaaaaaaaaab` magic multiply (`0x12bf-0x12cc`), and scans `old_list_len/6` 6-byte entries at command offset 0x1a (parameter offset 0x10) for a match against the current TPM version. There is no separate TLV count: the old-version entries *are* the TLV records (`u16 0x0200 || u32 version`). The 4-byte zero tail in 7.2.5.1 segments 2 and 4 is unexplained but inside the manifest length.
+
+**ECDSA public-key recovery — extended sweep still negative.** `tools/fw_sig_recover.py` now also tries `s || r` and little-endian `r || s` signature halve orders (`--all-orders`), cpHash-style preimages (`CC || handle || params` with CC `0x20000200`/`0x20000203` and `TPM_RH_PLATFORM` `0x4000000C`), tag-`0x8002` command images with the platform handle, TPM2B/u32 length-prefixed wrappers, and the whole RAW DevCap body. Candidate counts rose to 739 (segment 2) and 691 (segment 4). Result (`python3 tools/fw_sig_recover.py --all-orders`):
+
+```
+capsule: /home/dclavijo/my_code/npct75x-tpm-reverse-engineering/opencode/lvfs/N4OCZNTC7251.cap
+sha256:  9edccf3cfd2b71283bb476d7fb8615d3097ec01fd775c3faf5787e9ba1b8dae9
+signature orders: raw, swap, le
+segment 1: commands=257 setup_blob=256B commit_blob=256B
+segment 2: commands=257 setup_blob=96B commit_blob=96B setup_blob_on_p384=False commit_blob_on_p384=False messages=739 setup_recovered_keys=18728 commit_recovered_keys=37456 same_segment_collisions=0
+segment 4: commands=257 setup_blob=96B commit_blob=96B setup_blob_on_p384=False commit_blob_on_p384=False messages=691 setup_recovered_keys=52752 commit_recovered_keys=35168 same_segment_collisions=0
+cross-segment collisions: 0
+```
+
+**Read-only command differential (addendum to §10.115).** The live `ECC_Parameters`, `Hash`, `TestParms` and `GetRandom(0)` responses are byte-identical to libtpms 0.9.2 for every tested shape (curves `0x0003/0x0004/0x0010/0xFFFF`; `"abc"` with SHA-1/SHA-256/SHA-384 and empty SHA-256; valid ECC P-256 parms and bad curve `0xFFFF`; `GetRandom(0)`). So the newly exercised read-only commands match the reference implementation exactly.
+
+**Net.** No public key was recovered and no firmware/backdoor path was found; the setup command layout open item is resolved. The dump objective remains blocked on physical extraction or an explicitly authorized state-changing probe.
+
 ## 10.115 Read-only census closed (caps 0x00-0x120, ECC_Parameters/Hash/TestParms) and the 0x80000000 object is our own un-flushed B7 primary; ECDSA pubkey recovery negative (2026-12-23)
 
 **Trigger.** Continuing the firmware-dump/backdoor objective. Three concrete questions were left open: (a) is the TPM capability space exhausted beyond the caps tested so far, and do the advertised read-only commands never exercised live behave normally; (b) what is the transient object at `0x80000000` returned by a live `ReadPublic`; (c) can Nuvoton's firmware-update ECDSA public key be recovered offline from the 7.2.5.1 capsule's signature blobs?
@@ -26,13 +75,14 @@ This is exactly the `CreatePrimary` parent from `tools/b7_context_tamper.py --li
 - hashes each with SHA-1/SHA-256/SHA-384/SHA-512/SHA3-256 (plain, left-shifted to 384 bits, double-hashed);
 - recovers the P-384 public-key candidates `Q = r^-1(sR − zG)` for each and checks for any `Q` shared between the setup and commit signatures (within or across segments).
 
-Output (`python3 tools/fw_sig_recover.py`):
+Output (`python3 tools/fw_sig_recover.py`; the extended `--all-orders` run is in §10.116):
 ```
 capsule: /home/dclavijo/my_code/npct75x-tpm-reverse-engineering/opencode/lvfs/N4OCZNTC7251.cap
 sha256:  9edccf3cfd2b71283bb476d7fb8615d3097ec01fd775c3faf5787e9ba1b8dae9
-segment 1: commands=257 setup_blob=256B commit_blob=256B
-segment 2: commands=257 setup_blob=96B commit_blob=96B setup_blob_on_p384=False commit_blob_on_p384=False messages=711 setup_recovered_keys=18026 commit_recovered_keys=18026 same_segment_collisions=0
-segment 4: commands=257 setup_blob=96B commit_blob=96B setup_blob_on_p384=False commit_blob_on_p384=False messages=663 setup_recovered_keys=16882 commit_recovered_keys=16882 same_segment_collisions=0
+signature orders: raw
+segment 1: commands=257 setup_blob=256B commit_blob=256B new=07020501 old=['07020401', '07020400', '07020301', '07020300', '07020200', '07020100'] erase=0x8a000+0x37000
+segment 2: commands=257 setup_blob=96B commit_blob=96B new=07020501 old=['07020300', '07020301', '07020400', '07020401', '07020500'] erase=0x8a000+0x37000 setup_blob_on_p384=False commit_blob_on_p384=False messages=739 setup_recovered_keys=18728 commit_recovered_keys=18728 same_segment_collisions=0
+segment 4: commands=257 setup_blob=96B commit_blob=96B new=07020501 old=['07020500'] erase=0x8a000+0x37000 setup_blob_on_p384=False commit_blob_on_p384=False messages=691 setup_recovered_keys=17584 commit_recovered_keys=17584 same_segment_collisions=0
 cross-segment collisions: 0
 ```
 `python3 tools/fw_sig_recover.py --selftest` (synthetic P-384 key, deterministic signature) returns `selftest: expected_in_recovered=True verify=True wrong_z_rejected=True`, so the EC recovery code is exercised end to end.
