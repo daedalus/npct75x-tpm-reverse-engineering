@@ -49,6 +49,17 @@ scope until that constraint is lifted. Read-only work is unaffected.
 
 ## 4. Hardware
 
+**Firmware-dump extraction runbook (consolidated §10.113):** host-side/offline
+avenues are exhausted and re-confirmed 2026-12-23 (cross-version keystream reuse
+re-verified closed; no public key/decap). The only paths that can dump this
+unit are user-side: (1) board inspection for an external SPI/I²C flash or test
+pads around the NPCT75x (QFN-32, zero risk, do first); (2) A1 DPA/EM to recover
+the family-global AES key; (3) chip-off/in-circuit flash read (flash map
+`0x8A000-0xC0FFF`, 0x37000 B); (4) A2 LPC tap for PLATFORM auth (A1 prerequisite,
+not itself a dump). The complete encrypted image set is already in
+`out/firmware/`; only the internal key, reachable solely by physical means,
+stands between it and plaintext.
+
 | Blocker | What it blocks | Unblock condition |
 | --- | --- | --- |
 | No glitching / EM / chip-off equipment | DPA/EM against the FUM AES-CTR decrypt (A1), fault injection, on-die flash extraction | Physical hardware (shunt/EM probe, oscilloscope/ChipWhisperer, programmer). B12 already closed as no-go without it. |
