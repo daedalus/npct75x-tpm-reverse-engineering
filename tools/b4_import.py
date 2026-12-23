@@ -17,18 +17,23 @@ It reproduces, in one command, the ground truth established while probing:
     as is 0x40472 (both fixed bits set); mixed combinations
     (0x40470/0x40462/0x40450/0x40440) give ATTRIBUTES.
   * on libtpms, Load requires a password session (AUTH_MISSING otherwise).
-  * TPM2_Duplicate session requirements are not yet satisfied by any
-    single-session form tried: PW -> AUTH_TYPE; HMAC attrs=0 ->
-    AUTH_TYPE; HMAC attrs=decrypt with symmetric NULL -> SYMMETRIC;
-    HMAC attrs=decrypt with AES-CFB -> AUTH_TYPE. The next round must
-    find the accepted form (salted/bound session, second session, or
-    CFB parameter encryption) before Import can be fed a real blob.
+  * TPM2_Duplicate needs the DUP role: no password or plain HMAC session is
+    ever accepted (PW/HMAC -> AUTH_TYPE; HMAC+decrypt -> SYMMETRIC/AUTH_TYPE).
+    The accepted form (resolved 2026-12-23, verified here) is a *policy*
+    session that executed PolicyCommandCode(TPM_CC_Duplicate), with the child
+    created carrying that policy's digest as its authPolicy.  The empty
+    authPolicy used by every earlier attempt made duplication unauthorizable
+    by construction, which is why no session form worked.
+  * with that in place the full offline chain Duplicate -> Import -> Load is
+    accepted end to end: Duplicate C to new parent P yields a 204 B duplicate
+    and a 256 B outSymSeed; Import under P yields a 222 B outPrivate; Load of
+    that blob succeeds.  The Import blob is the input the live A6 cancel-sweep
+    on TPM2_Import needs.
 
 Run: python3 tools/b4_import.py [--preflight]
 No hardware, no root, no TPM device is touched.
 """
 import hashlib
-import hmac as hmac_mod
 import importlib.util
 import os
 import secrets
@@ -41,6 +46,9 @@ from tpm_re.wire import build, u16, u32, tpm2b, decode_rc  # noqa: E402
 RH_OWNER = 0x40000001
 RH_NULL = 0x40000007
 PW = 0x40000009
+CC_PolicyCommandCode = 0x0000016C
+CC_Duplicate = 0x0000014B
+TPM_SE_POLICY = 0x01
 
 
 def rc_of(resp):
@@ -80,33 +88,27 @@ class Sim:
         entry = u32(PW) + tpm2b(b"") + b"\x01" + tpm2b(b"")
         return u32(len(entry)) + entry
 
-    def hmac_cmd(self, cc, handles, params, names, attrs, sym):
-        nc = secrets.token_bytes(32)
-        sp = (tpm2b(nc) + tpm2b(b"") + b"\x00" + sym + u16(0x000B))
-        rs = self.cmd(build(0x176, sp, handles=u32(RH_NULL) + u32(RH_NULL)),
-                      f"  StartAuthSession sym={sym.hex()}")
-        if rc_of(rs) != 0:
-            return None
-        sess = int.from_bytes(rs[10:14], "big")
-        nl = int.from_bytes(rs[14:16], "big")
-        ntpm = rs[16:16 + nl]
-        cph = hashlib.sha256(u32(cc) + names + params).digest()
-        mac = hmac_mod.new(b"", cph + nc + ntpm + bytes([attrs]),
-                           hashlib.sha256).digest()
-        entry = u32(sess) + tpm2b(nc) + bytes([attrs]) + tpm2b(mac)
-        return build(cc, params, handles=handles,
-                     auth_area=u32(len(entry)) + entry)
 
-
-def rsa_pub(attrs, sym=None, scheme=None, keybits=2048):
+def rsa_pub(attrs, authpol=b"", sym=None, scheme=None, keybits=2048):
     s = u16(0x10) if sym is None else u16(sym[0]) + u16(sym[1]) + u16(sym[2])
     sc = u16(0x10) if scheme is None else u16(scheme[0]) + u16(scheme[1])
-    return (u16(0x0001) + u16(0x000B) + u32(attrs) + tpm2b(b"") + s + sc
+    return (u16(0x0001) + u16(0x000B) + u32(attrs) + tpm2b(authpol) + s + sc
             + u16(keybits) + u32(0) + tpm2b(b""))
 
 
-def name_of(pub):
-    return u16(int.from_bytes(pub[2:4], "big")) + hashlib.sha256(pub).digest()
+def dup_policy():
+    """authPolicy digest for a session running PolicyCommandCode(Duplicate)."""
+    return hashlib.sha256(
+        bytes(32) + u32(CC_PolicyCommandCode) + u32(CC_Duplicate)).digest()
+
+
+def split_tpm2b_run(body):
+    """Yield successive TPM2B fields (size-prefixed) from a parameter body."""
+    off = 0
+    while off + 2 <= len(body):
+        n = int.from_bytes(body[off:off + 2], "big")
+        yield body[off + 2:off + 2 + n]
+        off += 2 + n
 
 
 def split_create_params(resp):
@@ -131,12 +133,13 @@ def preflight():
                 "CreatePrimary storage parent")
     parent = int.from_bytes(r[10:14], "big")
 
+    authpol = dup_policy()
+    pub = rsa_pub(0x40060, authpol=authpol, scheme=(0x14, 0x000B))
     r = sim.cmd(build(0x153,
-                      tpm2b(tpm2b(b"") + tpm2b(b""))
-                      + tpm2b(rsa_pub(0x40060, scheme=(0x14, 0x000B)))
+                      tpm2b(tpm2b(b"") + tpm2b(b"")) + tpm2b(pub)
                       + tpm2b(b"") + u32(0),
                       handles=u32(parent), auth_area=sim.pw()),
-                "Create duplicable child")
+                "Create duplicable child (dup authPolicy)")
     priv, pub = split_create_params(r)
 
     r = sim.cmd(build(0x157, tpm2b(priv) + tpm2b(pub), handles=u32(parent)),
@@ -146,20 +149,47 @@ def preflight():
                 "Load child (password session)")
     child = int.from_bytes(r[10:14], "big")
 
-    dup_params = tpm2b(b"") + u16(0x10)  # empty encryptionKeyIn, NULL wrapper
-    print("-- Duplicate session-requirement matrix")
-    sim.cmd(build(0x14B, dup_params,
+    print("-- Duplicate: DUP role rejects password/HMAC (recorded ground truth)")
+    sim.cmd(build(0x14B, tpm2b(b"") + u16(0x10),
                   handles=u32(child) + u32(RH_NULL), auth_area=sim.pw()),
-            "Duplicate, password session")
-    for attrs, sym, label in (
-            (0x00, u16(0x10), "HMAC attrs=0 sym=NULL"),
-            (0x20, u16(0x10), "HMAC attrs=decrypt sym=NULL"),
-            (0x20, u16(0x06) + u16(0x80) + u16(0x43),
-             "HMAC attrs=decrypt sym=AES-CFB")):
-        c = sim.hmac_cmd(0x14B, u32(child) + u32(RH_NULL), dup_params,
-                         name_of(pub), attrs, sym)
-        if c is not None:
-            sim.cmd(c, f"Duplicate, {label}")
+            "Duplicate, password session (want AUTH_TYPE)")
+
+    print("-- Duplicate: policy session PolicyCommandCode(Duplicate) (accepted)")
+    nc = secrets.token_bytes(32)
+    sp = (tpm2b(nc) + tpm2b(b"") + bytes([TPM_SE_POLICY])
+          + u16(0x10) + u16(0x000B))
+    rs = sim.cmd(build(0x176, sp, handles=u32(RH_NULL) + u32(RH_NULL)),
+                 "StartAuthSession(policy)")
+    sess = int.from_bytes(rs[10:14], "big")
+    sim.cmd(build(CC_PolicyCommandCode, u32(CC_Duplicate), handles=u32(sess)),
+            "PolicyCommandCode(Duplicate)")
+    pentry = u32(sess) + tpm2b(nc) + b"\x00" + tpm2b(b"")
+    pauth = u32(len(pentry)) + pentry
+
+    # Duplicate C -> new parent P: real duplicate blob + outSymSeed
+    r = sim.cmd(build(0x14B, tpm2b(b"") + u16(0x10),
+                      handles=u32(child) + u32(parent), auth_area=pauth),
+                "Duplicate child -> parent")
+    body = r[14:14 + int.from_bytes(r[10:14], "big")]
+    enc_key, duplicate, sym_seed = list(split_tpm2b_run(body))[:3]
+    print(f"     duplicate={len(duplicate)}B outSymSeed={len(sym_seed)}B")
+
+    # Import under P, then Load the imported blob
+    imp = (tpm2b(enc_key) + tpm2b(pub) + tpm2b(duplicate)
+           + tpm2b(sym_seed) + u16(0x10))
+    r = sim.cmd(build(0x156, imp, handles=u32(parent), auth_area=sim.pw()),
+                "Import child under parent")
+    out_priv = next(split_tpm2b_run(r[14:14 + int.from_bytes(r[10:14], "big")]))
+    print(f"     Import blob outPrivate={len(out_priv)}B")
+    r = sim.cmd(build(0x157, tpm2b(out_priv) + tpm2b(pub), handles=u32(parent),
+                      auth_area=sim.pw()),
+                "Load imported key under parent")
+    imported = int.from_bytes(r[10:14], "big")
+
+    # free transient slots so the template matrix reproduces ATTRIBUTES, not
+    # OBJECT_MEMORY (FlushContext 0x165 takes the handle as a parameter)
+    for h in (child, imported):
+        sim.cmd(build(0x165, u32(h)), f"FlushContext 0x{h:08X}")
 
     print("-- template matrix (Create under the storage parent)")
     for attrs in (0x40472, 0x40470, 0x40462, 0x40450, 0x40440, 0x40060):
