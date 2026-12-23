@@ -1,7 +1,7 @@
 # BLOCKERS
 
 Current state of what cannot proceed on the NPCT75x reverse-engineering
-target, why, and what would unblock it. Last updated 2026-12-21.
+target, why, and what would unblock it. Last updated 2026-12-23.
 
 **Standing constraint (2026-12-18): no reboots.** Anything whose failure mode
 needs an S3 suspend/resume recovery (`python3 -m tpm_re recover`) is out of
@@ -42,7 +42,8 @@ scope until that constraint is lifted. Read-only work is unaffected.
 | Blocker | What it blocks | Unblock condition |
 | --- | --- | --- |
 | ~~B9 archival sample lost~~ **Resolved 2026-12-18**: fresh read-only GetRandom(16) sample (1000x) passes all ten structural tests; sample kept in `out/ro_session_20261218/` (§10.95) | - | - |
-| B4 `Duplicate` session form unresolved: PW -> AUTH_TYPE, HMAC attrs=0 -> AUTH_TYPE, decrypt+NULL -> SYMMETRIC, decrypt+AES-CFB -> AUTH_TYPE (`tools/b4_import.py --preflight`) | Offline Import-completion marshaling, then the Import cancel-sweep | Find the accepted session form (salted/bound session, second session, or correct CFB parameter handling). |
+| ~~B4 `Duplicate` session form unresolved~~ **Resolved 2026-12-23**: `Duplicate` needs the DUP role - a policy session satisfying the object's `authPolicy` (`PolicyCommandCode(Duplicate)`); password/HMAC always `AUTH_TYPE`. Full offline `Duplicate -> Import -> Load` accepted, 222 B Import blob produced (§10.111, `tools/b4_import.py --preflight`) | - | - |
+| B4 live remainder: A6 cancel-sweep on `TPM2_Import` not run | The live half of B4 (does the chip cancel/accept the Import blob mid-flight) | Per-action authorization for a state-changing `TPM2_Import` send + lift/accept the no-reboot constraint (wedge risk). The offline Import command is now well-formed and ready to replay. |
 | ~~B7 chip differential not authorized~~ **Resolved 2026-12-21**: authorized risk probe executed; context integrity strictly verified, no mutant accepted, no wedge (§10.108) | - | - |
 | Knowledge dossier truncated: commit `c49f08a` deleted 4810 lines from `knowledge/NPCT75x.md`; the full §1-10.88 dossier survives only in git history (`git show c49f08a^:knowledge/NPCT75x.md`) | Cross-referencing older findings; AGENTS.md still points at older sections | User decision to restore/merge the full dossier with the newer sections. |
 

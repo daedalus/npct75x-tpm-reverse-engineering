@@ -1,3 +1,19 @@
+## 10.111 B4 resolved (offline): TPM2_Duplicate needs the DUP role (policy session), full Duplicate->Import->Load chain produced (2026-12-23)
+
+**Trigger.** Continuing B4 offline (no chip, no root, no device) via `tools/b4_import.py --preflight`, which drives libtpms 0.9.2 in-process through the a5 chassis. The open question was the `Duplicate` session form: every single-session attempt had failed (PW/HMAC attrs=0 -> `AUTH_TYPE`, HMAC+decrypt+NULL -> `SYMMETRIC`, HMAC+decrypt+AES-CFB -> `AUTH_TYPE`, §10.94).
+
+**Root cause (confirmed on libtpms, 0x14B).** `TPM2_Duplicate` authorizes the object with the **DUP role**, which is *never* satisfiable by a password or plain HMAC session - only by a **policy session** whose policyDigest matches the object's `authPolicy`. Every earlier attempt created the child with an **empty** `authPolicy`, so duplication was unauthorizable by construction: no session form could ever match an absent policy. That is why the error was always `AUTH_TYPE` (wrong auth type for the command), not a parameter error.
+
+**Accepted form (reproducible in one command).**
+- Child created with `authPolicy = SHA256(0x00*32 || TPM_CC_PolicyCommandCode(0x16C) || TPM_CC_Duplicate(0x14B))` = `bef56b8c1cc84e11edd717528d2cd99356bd2bbf8f015209c3f84aeeaba8e8a2`, template `0x40060` (fixedTPM=0, fixedParent=0, sensitiveDataOrigin, userWithAuth, sign).
+- `StartAuthSession` as a **policy** session (`sessionType=TPM_SE_POLICY=0x01`), SHA-256, symmetric NULL.
+- `TPM2_PolicyCommandCode(session, TPM_CC_Duplicate)` -> SUCCESS; the session's digest now equals the child's `authPolicy`.
+- `TPM2_Duplicate` with that policy session in the auth area (empty HMAC field, continueSession=0) -> **SUCCESS**. Password session on the same object still returns `AUTH_TYPE`, confirming the role requirement.
+
+**Full offline chain produced (the actual B4 deliverable).** Duplicating the child to a real new parent P (not `TPM_RH_NULL`) yields `duplicate=204 B` and `outSymSeed=256 B` (RSA-2048 OAEP-wrapped seed). `TPM2_Import` under P accepts `{encryptionKey=empty, objectPublic, duplicate, inSymSeed, symmetricAlg=NULL}` and returns `outPrivate=222 B`; `TPM2_Load` of that blob under P succeeds. So `Duplicate -> Import -> Load` is accepted end to end, and a real Import blob now exists for the next step.
+
+**Consequence.** B4's offline half is closed. The live remainder (A6 cancel-sweep on `TPM2_Import`) now has a concrete, well-formed Import command to replay; it is a state-changing send and stays behind per-action authorization and the no-reboot constraint. No target hypothesis was tested here; libtpms is a reference oracle, not the NPCT75x - the chip may differ on the DUP-role check, which is exactly what the live sweep would measure.
+
 ## 10.110 ECDAA signatures from 7.2.2.0 fail the verification equation under every standard hash convention (2026-12-21)
 
 **Scope.** Offline EC arithmetic on the TPMScan dataset's ECDAA P-256 rows (1000 signatures with `digest`, `r`, `s`, private key, public point and nonce point). No TPM access.
