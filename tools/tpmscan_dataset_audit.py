@@ -11,6 +11,10 @@ checks two things per (firmware version, algorithm, curve):
     and the nonce's most significant 32 bits, plus median duration for
     top-bit 1 vs 0.
 
+See tools/ecschnorr_nonce_lattice.py (§10.112) for the deeper per-bit profile
+and the HNP lattice exploitability test that follow up on the top-bit finding
+this tool reports for 7.2.2.0 ECSCHNORR.
+
 Formulas (TPMScan paper, from the TPM 2.0 spec):
   ECDSA      k = s^-1 (e + r x) mod n
   ECSCHNORR  k = s - r x mod n
