@@ -1,5 +1,7 @@
 # tpm_re — read-only TPM 2.0 reverse-engineering toolkit
 
+I, Darío Clavijo can only take credit for prompting several LLMs to make this piece of work.
+
 `tpm_re` talks straight to `/dev/tpmrm0` and marshals TPM 2.0 commands itself. There is no `tpm2-tools` dependency, so every byte on the wire is visible, explainable, and patchable. The only external tool used is `openssl`, and only to summarise X.509 EK certificates.
 
 The toolkit was written while reverse engineering the discrete TPM in a Lenovo ThinkCentre M75q Gen 2 (Nuvoton **NPCT75x**, firmware **7.2**). The observed facts and the open questions live in [`knowledge/NPCT75x.md`](knowledge/NPCT75x.md).
